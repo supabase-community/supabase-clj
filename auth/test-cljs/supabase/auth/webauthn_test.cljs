@@ -45,7 +45,7 @@
    :attestation "direct"})
 
 (deftest deserialize-credential-creation-options-test
-  (let [js-opts (webauthn/deserialize-credential-creation-options (creation-options))]
+  (let [^js js-opts (webauthn/deserialize-credential-creation-options (creation-options))]
     (is (= "example.com" (aget js-opts "rp" "id")))
     (is (= [1 2 3] (array-buffer->vec (.-challenge js-opts))))
     (is (= [0 1 2] (array-buffer->vec (aget js-opts "user" "id"))))
@@ -60,10 +60,10 @@
       (is (= -7 (aget js-opts "pubKeyCredParams" 0 "alg"))))))
 
 (deftest deserialize-credential-request-options-test
-  (let [js-opts (webauthn/deserialize-credential-request-options
-                 {:challenge "AQID"
-                  :rpId "example.com"
-                  :allowCredentials [{:id "AA"}]})]
+  (let [^js js-opts (webauthn/deserialize-credential-request-options
+                     {:challenge "AQID"
+                      :rpId "example.com"
+                      :allowCredentials [{:id "AA"}]})]
     (is (= [1 2 3] (array-buffer->vec (.-challenge js-opts))))
     (is (= "example.com" (.-rpId js-opts)))
     (let [allowed (aget js-opts "allowCredentials")]

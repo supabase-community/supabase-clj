@@ -260,8 +260,8 @@
      expects: binary response fields are Base64-URL encoded, `rawId` mirrors
      `id`, extension outputs are converted to a plain map. Pass the result
      to `passkey/verify-registration`."
-     [credential]
-     (let [response (.-response credential)]
+     [^js credential]
+     (let [^js response (.-response credential)]
        (merge {:id (.-id credential)
                :rawId (.-id credential)
                :response {:clientDataJSON
@@ -291,8 +291,8 @@
      omitted when absent), `rawId` mirrors `id`, extension outputs are
      converted to a plain map. Pass the result to
      `passkey/verify-authentication`."
-     [credential]
-     (let [response (.-response credential)
+     [^js credential]
+     (let [^js response (.-response credential)
            user-handle (.-userHandle response)]
        (merge {:id (.-id credential)
                :rawId (.-id credential)
@@ -474,7 +474,7 @@
        (let [{:keys [challenge_id options]} (:body start-resp)]
          (-> (create-credential {:public-key (deserialize-credential-creation-options options)
                                  :signal signal})
-             (.then (fn [credential]
+             (.then (fn [^js credential]
                       (if (error/anomaly? credential)
                         credential
                         (passkey/verify-registration
@@ -491,7 +491,7 @@
          (-> (get-credential {:public-key (deserialize-credential-request-options options)
                               :signal signal
                               :mediation mediation})
-             (.then (fn [credential]
+             (.then (fn [^js credential]
                       (if (error/anomaly? credential)
                         credential
                         (passkey/verify-authentication
