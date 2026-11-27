@@ -25,14 +25,35 @@
       (vector/put-vectors i [{:key \"doc-1\" :data {:float32 [0.1 0.2]}}])
       (vector/query-vectors i {:query-vector {:float32 [0.1 0.2]} :top-k 5})
 
-  Each function returns `{:status :body :headers}` on success or an anomaly
-  map on failure. All endpoints are POSTs under `{storage-url}/vector` with
-  camelCase JSON bodies. See
-  https://supabase.com/docs/reference/javascript/storage-vector-api"
+  HTTP operations return `{:status :body :headers}` on success or an anomaly
+  map on failure on the JVM, and a Promise of that value on ClojureScript.
+  `from` and `index` are synchronous constructors on both platforms. All
+  endpoints are POSTs under `{storage-url}/vector` with camelCase JSON bodies.
+  See https://supabase.com/docs/reference/javascript/storage-vector-api"
   (:require [supabase.core.error :as error]
             [supabase.core.http :as http]
             [supabase.storage :as storage]
             [supabase.storage.specs :as specs]))
+
+(defn- exec
+  "Executes the request synchronously on the JVM and asynchronously on
+  ClojureScript."
+  [req]
+  #?(:clj (http/execute req)
+     :cljs (http/execute-async req)))
+
+(defn- resolve-when
+  "Keeps early validation results synchronous on the JVM and promise-based
+  on ClojureScript."
+  [value]
+  #?(:clj value
+     :cljs (js/Promise.resolve value)))
+
+(defn- ensure-vector-storage [v]
+  (some-> (specs/ensure-vector-storage v) resolve-when))
+
+(defn- ensure-valid [schema value]
+  (some-> (specs/ensure-valid schema value) resolve-when))
 
 (defn- vector-post
   "POSTs `body` to the `/vector/<op>` endpoint."
@@ -42,7 +63,7 @@
       (http/with-service-url :storage-url (str "/vector/" op))
       (storage/with-storage-errors)
       (http/with-body body)
-      (http/execute)))
+      (exec)))
 
 (defn- ensure-bucket-scope
   "Returns nil when `v` carries a `:vector-bucket-name`, otherwise an
@@ -93,13 +114,13 @@
 (defn create-bucket
   "Creates a vector bucket named `name`."
   [v name]
-  (or (specs/ensure-vector-storage v)
+  (or (ensure-vector-storage v)
       (vector-post (:client v) "CreateVectorBucket" {:vectorBucketName name})))
 
 (defn get-bucket
   "Retrieves metadata for the vector bucket `name`."
   [v name]
-  (or (specs/ensure-vector-storage v)
+  (or (ensure-vector-storage v)
       (vector-post (:client v) "GetVectorBucket" {:vectorBucketName name})))
 
 (defn- list-options-body [opts]
@@ -117,14 +138,14 @@
   * `:next-token` — pagination token from a previous response"
   ([v] (list-buckets v {}))
   ([v opts]
-   (or (specs/ensure-vector-storage v)
-       (specs/ensure-valid specs/ListVectorBucketsOpts opts)
+   (or (ensure-vector-storage v)
+       (ensure-valid specs/ListVectorBucketsOpts opts)
        (vector-post (:client v) "ListVectorBuckets" (list-options-body opts)))))
 
 (defn delete-bucket
   "Deletes the vector bucket `name`. The bucket must be empty first."
   [v name]
-  (or (specs/ensure-vector-storage v)
+  (or (ensure-vector-storage v)
       (vector-post (:client v) "DeleteVectorBucket" {:vectorBucketName name})))
 
 ;; ---------------------------------------------------------------------------
@@ -159,17 +180,17 @@
   * `:metadata-configuration` — optional map with
     `:non-filterable-metadata-keys`"
   [v params]
-  (or (specs/ensure-vector-storage v)
-      (ensure-bucket-scope v)
-      (specs/ensure-valid specs/CreateIndexParams params)
+  (or (ensure-vector-storage v)
+      (some-> (ensure-bucket-scope v) resolve-when)
+      (ensure-valid specs/CreateIndexParams params)
       (vector-post (:client v) "CreateIndex"
                    (create-index-body (:vector-bucket-name v) params))))
 
 (defn get-index
   "Retrieves metadata for the index `index-name` in the instance's bucket."
   [v index-name]
-  (or (specs/ensure-vector-storage v)
-      (ensure-bucket-scope v)
+  (or (ensure-vector-storage v)
+      (some-> (ensure-bucket-scope v) resolve-when)
       (vector-post (:client v) "GetIndex"
                    {:vectorBucketName (:vector-bucket-name v)
                     :indexName index-name})))
@@ -179,9 +200,9 @@
   `list-buckets`."
   ([v] (list-indexes v {}))
   ([v opts]
-   (or (specs/ensure-vector-storage v)
-       (ensure-bucket-scope v)
-       (specs/ensure-valid specs/ListIndexesOpts opts)
+   (or (ensure-vector-storage v)
+       (some-> (ensure-bucket-scope v) resolve-when)
+       (ensure-valid specs/ListIndexesOpts opts)
        (vector-post (:client v) "ListIndexes"
                     (assoc (list-options-body opts)
                            :vectorBucketName (:vector-bucket-name v))))))
@@ -190,8 +211,8 @@
   "Deletes the index `index-name` and all its data from the instance's
   bucket."
   [v index-name]
-  (or (specs/ensure-vector-storage v)
-      (ensure-bucket-scope v)
+  (or (ensure-vector-storage v)
+      (some-> (ensure-bucket-scope v) resolve-when)
       (vector-post (:client v) "DeleteIndex"
                    {:vectorBucketName (:vector-bucket-name v)
                     :indexName index-name})))
@@ -207,10 +228,10 @@
 
       {:key \"doc-1\" :data {:float32 [0.1 0.2 ...]} :metadata {...}}"
   [v vectors]
-  (or (specs/ensure-vector-storage v)
-      (ensure-bucket-scope v)
-      (ensure-index-scope v)
-      (specs/ensure-valid specs/VectorBatch vectors)
+  (or (ensure-vector-storage v)
+      (some-> (ensure-bucket-scope v) resolve-when)
+      (some-> (ensure-index-scope v) resolve-when)
+      (ensure-valid specs/VectorBatch vectors)
       (vector-post (:client v) "PutVectors"
                    {:vectorBucketName (:vector-bucket-name v)
                     :indexName (:vector-index-name v)
@@ -225,10 +246,10 @@
   * `:return-data` — include vector data in the response
   * `:return-metadata` — include metadata in the response"
   [v opts]
-  (or (specs/ensure-vector-storage v)
-      (ensure-bucket-scope v)
-      (ensure-index-scope v)
-      (specs/ensure-valid specs/GetVectorsOpts opts)
+  (or (ensure-vector-storage v)
+      (some-> (ensure-bucket-scope v) resolve-when)
+      (some-> (ensure-index-scope v) resolve-when)
+      (ensure-valid specs/GetVectorsOpts opts)
       (vector-post (:client v) "GetVectors"
                    (cond-> {:vectorBucketName (:vector-bucket-name v)
                             :indexName (:vector-index-name v)
@@ -252,10 +273,10 @@
     must be within `[0, segment-count)`"
   ([v] (list-vectors v {}))
   ([v opts]
-   (or (specs/ensure-vector-storage v)
-       (ensure-bucket-scope v)
-       (ensure-index-scope v)
-       (specs/ensure-valid specs/ListVectorsOpts opts)
+   (or (ensure-vector-storage v)
+       (some-> (ensure-bucket-scope v) resolve-when)
+       (some-> (ensure-index-scope v) resolve-when)
+       (ensure-valid specs/ListVectorsOpts opts)
        (vector-post (:client v) "ListVectors"
                     (cond-> {:vectorBucketName (:vector-bucket-name v)
                              :indexName (:vector-index-name v)}
@@ -283,10 +304,10 @@
   * `:return-distance` — include distances in the response
   * `:return-metadata` — include metadata in the response"
   [v query]
-  (or (specs/ensure-vector-storage v)
-      (ensure-bucket-scope v)
-      (ensure-index-scope v)
-      (specs/ensure-valid specs/QueryVectorsQuery query)
+  (or (ensure-vector-storage v)
+      (some-> (ensure-bucket-scope v) resolve-when)
+      (some-> (ensure-index-scope v) resolve-when)
+      (ensure-valid specs/QueryVectorsQuery query)
       (vector-post (:client v) "QueryVectors"
                    (cond-> {:vectorBucketName (:vector-bucket-name v)
                             :indexName (:vector-index-name v)
@@ -303,10 +324,10 @@
 (defn delete-vectors
   "Deletes vectors by their `keys` in batch (1-500 per request)."
   [v keys]
-  (or (specs/ensure-vector-storage v)
-      (ensure-bucket-scope v)
-      (ensure-index-scope v)
-      (specs/ensure-valid specs/VectorKeys keys)
+  (or (ensure-vector-storage v)
+      (some-> (ensure-bucket-scope v) resolve-when)
+      (some-> (ensure-index-scope v) resolve-when)
+      (ensure-valid specs/VectorKeys keys)
       (vector-post (:client v) "DeleteVectors"
                    {:vectorBucketName (:vector-bucket-name v)
                     :indexName (:vector-index-name v)

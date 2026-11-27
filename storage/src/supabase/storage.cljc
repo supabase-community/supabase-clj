@@ -28,8 +28,13 @@
       (storage/download s \"profile.png\")
       (storage/get-public-url s \"profile.png\")
 
-  Each function returns `{:status :body :headers}` on success or an anomaly
-  map on failure. See https://supabase.com/docs/reference/javascript/storage-api"
+  On the JVM each HTTP operation returns `{:status :body :headers}` on success
+  or an anomaly map on failure. On ClojureScript, HTTP operations return a
+  `js/Promise` resolving to the same response or anomaly. `from` and
+  `get-public-url` are synchronous on both platforms. Uploads accept strings
+  or `js/Uint8Array`; downloads return byte arrays on ClojureScript, and the
+  `:stream` response is JVM-only. See
+  https://supabase.com/docs/reference/javascript/storage-api"
   (:refer-clojure :exclude [remove update exists?])
   (:require [clojure.string :as str]
             [supabase.core.json :as json]

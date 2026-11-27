@@ -21,8 +21,10 @@
                                  :sort-order :desc})
       (analytics/catalog-info c)
 
-  Each function returns `{:status :body :headers}` on success or an
-  anomaly map on failure. Endpoints live under `{storage-url}/iceberg`.
+  HTTP operations return `{:status :body :headers}` on success or an anomaly
+  map on failure on the JVM, and a Promise of that value on ClojureScript.
+  `catalog-info` is synchronous on both platforms. Endpoints live under
+  `{storage-url}/iceberg`.
   See https://supabase.com/docs/reference/javascript/storage-analytics-api"
   (:require [supabase.core.client :as client]
             [supabase.core.http :as http]
@@ -30,6 +32,20 @@
             [supabase.storage.specs :as specs]))
 
 (def ^:private iceberg-uri "/iceberg")
+
+(defn- exec [req]
+  #?(:clj (http/execute req)
+     :cljs (http/execute-async req)))
+
+(defn- resolve-when [value]
+  #?(:clj value
+     :cljs (js/Promise.resolve value)))
+
+(defn- ensure-client [client]
+  (some-> (client/ensure-client client) resolve-when))
+
+(defn- ensure-valid [schema value]
+  (some-> (specs/ensure-valid schema value) resolve-when))
 
 (defn- bucket-path
   ([] (str iceberg-uri "/bucket"))
@@ -58,13 +74,13 @@
   Public alpha: this API is part of a public alpha release and may not
   be available to your account type."
   [client name]
-  (or (client/ensure-client client)
+  (or (ensure-client client)
       (-> (http/request client)
           (http/with-method :post)
           (http/with-service-url :storage-url (bucket-path))
           (storage/with-storage-errors)
           (http/with-body {:name name})
-          (http/execute))))
+          (exec))))
 
 (defn list-buckets
   "Lists the analytics buckets in the project.
@@ -81,14 +97,14 @@
   be available to your account type."
   ([client] (list-buckets client {}))
   ([client opts]
-   (or (client/ensure-client client)
-       (specs/ensure-valid specs/ListAnalyticsBucketsOpts opts)
+   (or (ensure-client client)
+       (ensure-valid specs/ListAnalyticsBucketsOpts opts)
        (-> (http/request client)
            (http/with-method :get)
            (http/with-service-url :storage-url (bucket-path))
            (storage/with-storage-errors)
            (http/with-query (list-buckets-query opts))
-           (http/execute)))))
+           (exec)))))
 
 (defn delete-bucket
   "Deletes the analytics bucket `name`. The bucket must be empty first.
@@ -96,12 +112,12 @@
   Public alpha: this API is part of a public alpha release and may not
   be available to your account type."
   [client name]
-  (or (client/ensure-client client)
+  (or (ensure-client client)
       (-> (http/request client)
           (http/with-method :delete)
           (http/with-service-url :storage-url (bucket-path name))
           (storage/with-storage-errors)
-          (http/execute))))
+          (exec))))
 
 (defn catalog-info
   "Returns everything needed to point an Iceberg REST catalog client at
