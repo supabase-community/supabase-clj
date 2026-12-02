@@ -290,7 +290,8 @@
 
 (defn with-logging
   "Enables or disables structured request/response logging for this
-  request. When the request map (or its client) has `:log? true`,
+  request. The request's `:log?` value overrides the client default,
+  including `false` to disable logging for this request. When enabled,
   a debug line is emitted on dispatch and on success, plus an error line
   on failure."
   ([req] (with-logging req true))
@@ -339,8 +340,9 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- log-enabled? [req]
-  (or (:log? req)
-      (get-in req [:client :log?])))
+  (if (contains? req :log?)
+    (:log? req)
+    (get-in req [:client :log?])))
 
 (defn- log-request [req]
   (when (log-enabled? req)
@@ -375,11 +377,13 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- event-fn
-  "Resolves the telemetry handler for a request: request `:on-event` wins,
-  then client `:on-event`."
+  "Resolves the telemetry handler for a request: when the request contains
+  `:on-event`, its value wins (including nil); otherwise use the client
+  `:on-event`."
   [req]
-  (or (:on-event req)
-      (get-in req [:client :on-event])))
+  (if (contains? req :on-event)
+    (:on-event req)
+    (get-in req [:client :on-event])))
 
 (defn- emit!
   "Invokes the telemetry handler (when configured) with `event`. Handler
@@ -470,14 +474,16 @@
 
      ## Telemetry
 
-     When `:on-event` is set on the request or client, it receives
-     `:request-start` (per attempt), `:request-retry` (per backoff), and
-     `:request-end` (once) event maps.
+      When `:on-event` is present on the request, its value is used,
+      including nil to disable a client handler. Otherwise, the client
+      handler receives `:request-start` (per attempt), `:request-retry`
+      (per backoff), and `:request-end` (once) event maps.
 
      ## Logging
 
-     When `:log?` is true on the request map or the client, a debug line is
-     emitted on dispatch and an error/debug line on completion."
+      The request's `:log?` value overrides the client default, including
+      false to disable logging. When enabled, a debug line is emitted on
+      dispatch and an error/debug line on completion."
      [req]
      (log-request req)
      (let [t (transport/resolve-transport req)
@@ -495,9 +501,10 @@
                                  :delay-ms delay
                                  :status (:http/status result)
                                  :code (:supabase/code result)))
-               (logf :debug (str "supabase " (:service req) " " (:method req) " " (:url req)
-                                 " -> transient, retrying in " delay "ms (attempt "
-                                 (inc attempt) "/" max-attempts ")"))
+               (when (log-enabled? req)
+                 (logf :debug (str "supabase " (:service req) " " (:method req) " " (:url req)
+                                   " -> transient, retrying in " delay "ms (attempt "
+                                   (inc attempt) "/" max-attempts ")")))
                (Thread/sleep (long delay))
                (recur (inc attempt)))
              (do (log-response req result elapsed)

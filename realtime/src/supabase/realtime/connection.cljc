@@ -90,7 +90,7 @@
 (defn- upgrade-headers
   "Builds WS upgrade headers for `conn`. Called per dial attempt so a
   refreshed `:access-token-fn` result is picked up on reconnect."
-  [conn]
+  [#?(:clj conn :cljs _conn)]
   #?(:clj {"Authorization" (str "Bearer " (resolve-token conn))
            "X-Client-Info" (client/format-client-info
                             (:client-info (:client conn)))}
@@ -684,9 +684,14 @@
                                   non-string result, falls back to the token set
                                   via `set-auth`, then the client's
                                   `:access-token`, then `:api-key`.
-    - `:http-fallback?`         — send plain broadcasts over HTTP POST when the
-                                  socket is not `:open` (default false). See
-                                  `supabase.realtime/broadcast`.
+     - `:http-fallback?`         — send plain broadcasts over HTTP POST when the
+                                   socket is not `:open` (default false). See
+                                   `supabase.realtime/broadcast`.
+     - `:http-fallback-opts`     — request-scoped HTTP options for fallback:
+                                   `:timeout`, `:retries`, `:on-event`,
+                                   `:transport`, and `:log?`. Supplying a
+                                   non-empty map enables fallback unless
+                                   `:http-fallback?` is explicitly set.
 
   Returns a connection map, or an anomaly on failure."
   ([client] (connect client {}))
@@ -695,12 +700,17 @@
          {:keys [on-error heartbeat-ms params transport-factory
                  auto-reconnect? reconnect-after-ms max-reconnect-attempts
                  access-token-fn
-                 http-fallback?]
+                 http-fallback? http-fallback-opts]
           :or   {heartbeat-ms 30000
                  transport-factory ws-transport
                  auto-reconnect? true
                  reconnect-after-ms default-reconnect-after-ms
-                 http-fallback? false}} opts
+                 http-fallback-opts {}}} opts
+         http-fallback-opts (or http-fallback-opts {})
+         http-fallback {:enabled? (if (contains? opts :http-fallback?)
+                                    http-fallback?
+                                    (boolean (seq http-fallback-opts)))
+                        :opts http-fallback-opts}
          url (build-ws-url client (or params {}))
          state (atom (initial-state))
          conn-promise (atom nil)
@@ -731,7 +741,7 @@
                    :reconnect-after-ms reconnect-after-ms
                    :max-reconnect-attempts max-reconnect-attempts
                    :access-token-fn access-token-fn
-                   :http-fallback? http-fallback?
+                   :http-fallback http-fallback
                    :reconnect-exec reconnect-exec}
              t (transport-factory url (upgrade-headers conn) handlers)
              _ (swap! state assoc :transport t)

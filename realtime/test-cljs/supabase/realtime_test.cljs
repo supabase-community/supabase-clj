@@ -2,6 +2,7 @@
   (:require [cljs.test :refer [deftest is testing async]]
             [supabase.core.client :as client]
             [supabase.core.error :as error]
+            [supabase.core.transport :as transport]
             [supabase.realtime :as rt]
             [supabase.realtime.connection :as conn]
             [supabase.realtime.protocol :as proto]))
@@ -34,6 +35,17 @@
 
 (defn- last-sent-frame [rt]
   (proto/parse-frame (last @(:sent rt))))
+
+(defn promise-http-transport
+  "Captures the request and returns a resolved Promise response."
+  [response]
+  (let [captured (atom nil)
+        t (reify transport/Transport
+            (execute [_ _] nil)
+            (execute-async [_ req]
+              (reset! captured req)
+              (js/Promise.resolve response)))]
+    [captured t]))
 
 (deftest connect-test
   (testing "returns a conn map with state and transport"
@@ -100,6 +112,74 @@
           (is (= "broadcast" (:event frame)))
           (is (= "typing" (get-in frame [:payload :event])))
           (is (= {:user "alice"} (get-in frame [:payload :payload]))))))))
+
+(deftest broadcast-http-fallback-opts-test
+  (async done
+         (let [[captured http-transport]
+               (promise-http-transport {:status 200 :body "{}" :headers {}})
+               ws (recording-transport)
+               ws-calls (atom 0)
+               ws-factory (fn [url headers handlers]
+                            (swap! ws-calls inc)
+                            ((:factory ws) url headers handlers))
+               c (rt/connect test-client {:transport-factory ws-factory
+                                          :heartbeat-ms 60000
+                                          :http-fallback-opts {:timeout 1200
+                                                               :transport http-transport}})
+               ch (rt/channel c "room:lobby")]
+           (-> (rt/broadcast ch "typing" {:user "alice"})
+               (.then (fn [result]
+                        (is (= ch result))
+                        (is (= 1200 (:timeout @captured)))
+                        (is (= :post (:method @captured)))
+                        (is (= 1 @ws-calls))
+                        (is (empty? @(:sent ws)))
+                        (rt/disconnect c)
+                        (done)))
+               (.catch (fn [e]
+                         (rt/disconnect c)
+                         (is false (str e))
+                         (done)))))))
+
+(deftest broadcast-http-fallback-disabled-and-ack-test
+  (async done
+         (let [[disabled-captured disabled-http]
+               (promise-http-transport {:status 200 :body "{}" :headers {}})
+               disabled-ws (recording-transport)
+               disabled-conn (rt/connect test-client
+                                         {:transport-factory (:factory disabled-ws)
+                                          :heartbeat-ms 60000
+                                          :http-fallback? false
+                                          :http-fallback-opts {:transport disabled-http}})
+               disabled-ch (rt/channel disabled-conn "disabled")
+               disabled-result (rt/broadcast disabled-ch "typing" {})
+               [ack-captured ack-http]
+               (promise-http-transport {:status 200 :body "{}" :headers {}})
+               ack-ws (recording-transport)
+               ack-conn (rt/connect test-client
+                                    {:transport-factory (:factory ack-ws)
+                                     :heartbeat-ms 60000
+                                     :http-fallback-opts {:transport ack-http}})
+               ack-ch (rt/channel ack-conn "ack" {:config {:broadcast {:ack true}}})
+               ack-ref (rt/broadcast-with-ack ack-ch "typing" {})]
+           (-> (js/Promise.resolve nil)
+               (.then (fn [_]
+                        (is (= disabled-ch disabled-result))
+                        (is (nil? @disabled-captured))
+                        (is (= 1 (count (:push-buf
+                                         (conn/channel-state disabled-conn "realtime:disabled")))))
+                        (is (string? ack-ref))
+                        (is (nil? @ack-captured))
+                        (is (= 1 (count (:push-buf
+                                         (conn/channel-state ack-conn "realtime:ack")))))
+                        (rt/disconnect disabled-conn)
+                        (rt/disconnect ack-conn)
+                        (done)))
+               (.catch (fn [e]
+                         (rt/disconnect disabled-conn)
+                         (rt/disconnect ack-conn)
+                         (is false (str e))
+                         (done)))))))
 
 (deftest broadcast-replay-test
   (testing "replay passes through on a private channel join"

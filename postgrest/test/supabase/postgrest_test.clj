@@ -26,6 +26,18 @@
 
 (defn- parse-body [req] (json/read-value (:body req)))
 
+(defn- fake-transport [handler]
+  (reify transport/Transport
+    (execute [_ request]
+      (handler request))
+    (execute-async [_ request]
+      (CompletableFuture/completedFuture (handler request)))))
+
+(defn- json-response [status body]
+  {:status status
+   :headers {"content-type" "application/json"}
+   :body body})
+
 ;; ---------------------------------------------------------------------------
 ;; from / invalid client
 ;; ---------------------------------------------------------------------------
@@ -45,10 +57,16 @@
   (let [req (pg/from test-client "users"
                      {:headers {"x-trace" "t1"}
                       :schema "billing"
-                      :timeout 5000})]
+                      :timeout 5000
+                      :retries false
+                      :on-event nil
+                      :log? true})]
     (is (= "t1" (get-in req [:headers "x-trace"])))
     (is (= "billing" (get-in req [:client :db :schema])))
-    (is (= 5000 (:timeout req)))))
+    (is (= 5000 (:timeout req)))
+    (is (false? (:retries req)))
+    (is (contains? req :on-event))
+    (is (true? (:log? req)))))
 
 (deftest from-opts-schema-drives-profile-header
   (let [[_ req] (run-with-capture
@@ -63,7 +81,89 @@
 
 (deftest from-invalid-opts-are-anomaly
   (is (error/anomaly? (pg/from test-client "users" {:unknown true})))
-  (is (error/anomaly? (pg/from test-client "users" {:timeout "soon"}))))
+  (is (error/anomaly? (pg/from test-client "users" {:timeout "soon"})))
+  (is (error/anomaly? (pg/from test-client "users" {:log? "yes"})))
+  (is (error/anomaly? (pg/from test-client "users" {:on-event "handler"})))
+  (is (error/anomaly? (pg/from test-client "users" {:transport :invalid})))
+  (is (error/anomaly? (pg/from test-client "users" {:retries :sometimes}))))
+
+(deftest from-opts-disable-and-configure-retries
+  (testing "request-level false disables the automatic GET retry"
+    (let [calls (atom 0)
+          t (fake-transport
+             (fn [_]
+               (swap! calls inc)
+               (json-response 503 "{\"message\":\"temporary\"}")))
+          c (client/make-client base-url "anon-key" :transport t)
+          result (-> (pg/from c "users" {:retries false})
+                     (pg/select [:id] {:returning true})
+                     (pg/execute))]
+      (is (error/anomaly? result))
+      (is (= 1 @calls))))
+  (testing "a retry options map retries a transient response"
+    (let [calls (atom 0)
+          t (fake-transport
+             (fn [_]
+               (if (= 1 (swap! calls inc))
+                 (json-response 503 "{\"message\":\"temporary\"}")
+                 (json-response 200 "[{\"id\":1}]"))))
+          c (client/make-client base-url "anon-key" :transport t)
+          result (-> (pg/from c "users"
+                              {:retries {:max-attempts 2
+                                         :initial-delay-ms 0
+                                         :max-delay-ms 0
+                                         :multiplier 1}})
+                     (pg/select [:id] {:returning true})
+                     (pg/execute))]
+      (is (= 200 (:status result)))
+      (is (= [{:id 1}] (:body result)))
+      (is (= 2 @calls)))))
+
+(deftest from-request-transport-overrides-client-transport
+  (let [client-calls (atom 0)
+        request-calls (atom 0)
+        client-transport (fake-transport
+                          (fn [_]
+                            (swap! client-calls inc)
+                            (json-response 200 "[]")))
+        request-transport (fake-transport
+                           (fn [_]
+                             (swap! request-calls inc)
+                             (json-response 200 "[{\"source\":\"request\"}]")))
+        c (client/make-client base-url "anon-key" :transport client-transport)
+        result @(pg/execute-async
+                 (-> (pg/from c "users" {:transport request-transport})
+                     (pg/select [:id] {:returning true})))]
+    (is (= 200 (:status result)))
+    (is (= [{:source "request"}] (:body result)))
+    (is (zero? @client-calls))
+    (is (= 1 @request-calls))))
+
+(deftest from-request-on-event-overrides-or-disables-client-handler
+  (let [client-events (atom [])
+        request-events (atom [])
+        t (fake-transport (fn [_] (json-response 200 "[]")))
+        c (client/make-client base-url "anon-key"
+                              :transport t
+                              :on-event #(swap! client-events conj %))]
+    (pg/execute
+     (-> (pg/from c "users" {:on-event #(swap! request-events conj %)})
+         (pg/select "*")))
+    (is (= [:request-start :request-end] (mapv :event @request-events)))
+    (is (empty? @client-events))
+    (pg/execute
+     (-> (pg/from c "users" {:on-event nil})
+         (pg/select "*")))
+    (is (empty? @client-events)
+        "an explicit nil request handler suppresses the client handler")))
+
+(deftest from-request-log-setting-overrides-client-default
+  (let [c (client/make-client base-url "anon-key" :log? true)
+        enabled (pg/from c "users" {:log? true})
+        disabled (pg/from c "users" {:log? false})]
+    (is (true? (:log? enabled)))
+    (is (false? (:log? disabled)))
+    (is (true? (get-in disabled [:client :log?])))))
 
 ;; ---------------------------------------------------------------------------
 ;; select
@@ -310,6 +410,33 @@
                  #(-> (pg/rpc test-client "f" {} {:count :exact})
                       (pg/execute)))]
     (is (= "count=exact" (get-in req [:headers "prefer"])))))
+
+(deftest thread-first-request-controls-work-on-rpc
+  (let [events (atom [])
+        seen (atom nil)
+        t (fake-transport
+           (fn [request]
+             (reset! seen request)
+             (json-response 200 "{\"ok\":true}")))
+        req (-> (pg/rpc test-client "ping" {:n 1})
+                (pg/with-timeout 2500)
+                (pg/with-on-event #(swap! events conj %))
+                (pg/with-transport t)
+                (pg/with-logging true)
+                (pg/with-headers {"x-trace" "rpc"})
+                (pg/with-retries false))]
+    (is (= :post (:method req)))
+    (is (= {"n" 1} (parse-body req)))
+    (is (= :postgrest (:service req)))
+    (is (contains? (get-in req [:client :client-info]) "supabase-clj-postgrest"))
+    (is (= 2500 (:timeout req)))
+    (is (= "rpc" (get-in req [:headers "x-trace"])))
+    (is (true? (:log? req)))
+    (is (false? (:retries req)))
+    (let [result @(pg/execute-async req)]
+      (is (= {:ok true} (:body result)))
+      (is (= 2500 (:timeout @seen)))
+      (is (= [:request-start :request-end] (mapv :event @events))))))
 
 ;; ---------------------------------------------------------------------------
 ;; transforms

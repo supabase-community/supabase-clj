@@ -53,6 +53,89 @@
     (is (= (pg/from (test-client) "users" {})
            (pg/from (test-client) "users")))))
 
+(deftest from-opts-disable-default-retries-test
+  (async done
+         (let [calls (atom 0)
+               t (fake-transport
+                  (fn [_]
+                    (swap! calls inc)
+                    {:status 503
+                     :headers {"content-type" "application/json"}
+                     :body "{\"message\":\"temporary\"}"}))]
+           (-> (-> (pg/from (test-client {:transport t}) "users"
+                            {:retries false})
+                   (pg/select [:id] {:returning true})
+                   (pg/execute))
+               (.then (fn [resp]
+                        (is (error/anomaly? resp))
+                        (is (= 1 @calls))
+                        (done)))
+               (.catch (fn [e] (is false (str e)) (done)))))))
+
+(deftest from-request-transport-overrides-client-test
+  (async done
+         (let [client-calls (atom 0)
+               request-calls (atom 0)
+               client-t (fake-transport
+                         (fn [_]
+                           (swap! client-calls inc)
+                           {:status 200
+                            :headers {"content-type" "application/json"}
+                            :body "[]"}))
+               request-t (fake-transport
+                          (fn [_]
+                            (swap! request-calls inc)
+                            {:status 200
+                             :headers {"content-type" "application/json"}
+                             :body "[{\"source\":\"request\"}]"}))]
+           (-> (-> (pg/from (test-client {:transport client-t}) "users"
+                            {:transport request-t})
+                   (pg/select [:id] {:returning true})
+                   (pg/execute))
+               (.then (fn [resp]
+                        (is (= 200 (:status resp)))
+                        (is (= [{:source "request"}] (:body resp)))
+                        (is (zero? @client-calls))
+                        (is (= 1 @request-calls))
+                        (done)))
+               (.catch (fn [e] (is false (str e)) (done)))))))
+
+(deftest rpc-request-control-helpers-test
+  (async done
+         (let [events (atom [])
+               seen (atom nil)
+               t (fake-transport
+                  (fn [request]
+                    (reset! seen request)
+                    {:status 200
+                     :headers {"content-type" "application/json"}
+                     :body "{\"ok\":true}"}))
+               rpc-req (pg/rpc (test-client) "ping" {:n 1})
+               req (-> rpc-req
+                       (pg/with-timeout 2500)
+                       (pg/with-on-event #(swap! events conj %))
+                       (pg/with-transport t)
+                       (pg/with-logging true)
+                       (pg/with-headers {"x-trace" "rpc"})
+                       (pg/with-retries false))]
+           (is (= :post (:method req)))
+           (is (= (:body rpc-req) (:body req)))
+           (is (= :postgrest (:service req)))
+           (is (contains? (get-in req [:client :client-info])
+                          "supabase-clj-postgrest"))
+           (is (= 2500 (:timeout req)))
+           (is (= "rpc" (get-in req [:headers "x-trace"])))
+           (is (true? (:log? req)))
+           (is (false? (:retries req)))
+           (-> (pg/execute-async req)
+               (.then (fn [resp]
+                        (is (= {:ok true} (:body resp)))
+                        (is (= 2500 (:timeout @seen)))
+                        (is (= [:request-start :request-end]
+                               (mapv :event @events)))
+                        (done)))
+               (.catch (fn [e] (is false (str e)) (done)))))))
+
 (deftest execute-test
   (async done
          (let [seen (atom nil)

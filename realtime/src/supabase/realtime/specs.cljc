@@ -4,7 +4,9 @@
   Validates caller arguments only. Server payloads pass through unchecked —
   postgres column data is user-defined and shouldn't be gated."
   (:require [malli.core :as m]
-            [supabase.core.error :as error]))
+            [supabase.core.client :as client]
+            [supabase.core.error :as error]
+            [supabase.core.transport :as transport]))
 
 (def ReplayOption
   "Schema for the broadcast `:replay` option (realtime-js `ReplayOption`).
@@ -54,6 +56,16 @@
              {:closed true}
              [:postgres-changes-options {:optional true} #'PostgresChangesOptions]]))
 
+(def HttpFallbackOpts
+  "Schema for request-scoped HTTP options used only by broadcast fallback."
+  (m/schema [:map
+             {:closed true}
+             [:timeout {:optional true} :int]
+             [:retries {:optional true} #'client/Retries]
+             [:on-event {:optional true} [:maybe [:fn fn?]]]
+             [:transport {:optional true} [:fn #(satisfies? transport/Transport %)]]
+             [:log? {:optional true} :boolean]]))
+
 (def ConnectOpts
   "Schema for the options map passed to `connect`."
   (m/schema [:map
@@ -66,7 +78,8 @@
              [:reconnect-after-ms {:optional true} [:fn fn?]]
              [:max-reconnect-attempts {:optional true} :int]
              [:access-token-fn {:optional true} [:fn fn?]]
-             [:http-fallback? {:optional true} :boolean]]))
+             [:http-fallback? {:optional true} :boolean]
+             [:http-fallback-opts {:optional true} [:maybe #'HttpFallbackOpts]]]))
 
 (def PostgresEvent
   (m/schema [:enum :insert :update :delete :all "*"]))

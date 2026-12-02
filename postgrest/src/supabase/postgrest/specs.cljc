@@ -4,7 +4,9 @@
   Validates caller-supplied opts only. Filter values pass through to the
   URL — PostgREST validates them server-side."
   (:require [malli.core :as m]
-            [supabase.core.error :as error]))
+            [supabase.core.client :as client]
+            [supabase.core.error :as error]
+            [supabase.core.transport :as transport]))
 
 (def CountAlgorithm
   (m/schema [:enum :exact :planned :estimated]))
@@ -70,7 +72,11 @@
              {:closed true}
              [:headers {:optional true} [:map-of :string :string]]
              [:schema {:optional true} :string]
-             [:timeout {:optional true} pos-int?]]))
+             [:timeout {:optional true} pos-int?]
+             [:retries {:optional true} #'client/Retries]
+             [:on-event {:optional true} [:maybe [:fn fn?]]]
+             [:transport {:optional true} [:fn #(satisfies? transport/Transport %)]]
+             [:log? {:optional true} :boolean]]))
 
 (def MediaType
   (m/schema [:enum :default :csv :json :openapi :postgis

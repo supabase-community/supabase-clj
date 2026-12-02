@@ -1,7 +1,9 @@
 (ns supabase.functions.specs
   "Malli schemas for the Functions module."
   (:require [malli.core :as m]
-            [supabase.core.error :as error]))
+            [supabase.core.client :as client]
+            [supabase.core.error :as error]
+            [supabase.core.transport :as transport]))
 
 (def Region
   "Supported deployment regions for `x-region`. `:any` is a no-op
@@ -30,7 +32,11 @@
              [:region {:optional true} #'Region]
              [:response-as {:optional true} #'ResponseAs]
              [:timeout {:optional true} :int]
-             [:access-token {:optional true} :string]]))
+             [:access-token {:optional true} :string]
+             [:retries {:optional true} #'client/Retries]
+             [:on-event {:optional true} [:maybe [:fn fn?]]]
+             [:transport {:optional true} [:fn #(satisfies? transport/Transport %)]]
+             [:log? {:optional true} :boolean]]))
 
 (defn ensure-valid
   "Returns nil when `value` conforms to `schema`; otherwise an anomaly

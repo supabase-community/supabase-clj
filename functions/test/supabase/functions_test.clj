@@ -219,6 +219,76 @@
       (is (= :cognitect.anomalies/fault (:cognitect.anomalies/category res))))))
 
 ;; ---------------------------------------------------------------------------
+;; Request-level HTTP options
+;; ---------------------------------------------------------------------------
+
+(deftest request-transport-override-test
+  (let [client-calls (atom 0)
+        request-calls (atom 0)
+        client-transport (second (stub-transport
+                                  (fn [_]
+                                    (swap! client-calls inc)
+                                    {:status 200 :body "client" :headers {}})))
+        request-transport (second (stub-transport
+                                   (fn [_]
+                                     (swap! request-calls inc)
+                                     {:status 200 :body "request" :headers {}})))
+        result (fns/invoke (with-transport test-client client-transport)
+                           "x" {:transport request-transport})]
+    (is (= "request" (:body result)))
+    (is (= 0 @client-calls))
+    (is (= 1 @request-calls))))
+
+(deftest request-retries-override-test
+  (testing "request retries can retry a transient response"
+    (let [calls (atom 0)
+          [_ t] (stub-transport
+                 (fn [_]
+                   (if (= 1 (swap! calls inc))
+                     {:status 503
+                      :body "{}"
+                      :headers {"retry-after" "0"}}
+                     {:status 200 :body "{}" :headers {}})))
+          result (fns/invoke (with-transport test-client t) "x"
+                             {:retries {:max-attempts 2
+                                        :initial-delay-ms 0
+                                        :max-delay-ms 0}})]
+      (is (= 200 (:status result)))
+      (is (= 2 @calls))))
+
+  (testing "request :retries false disables client retries"
+    (let [calls (atom 0)
+          [_ t] (stub-transport
+                 (fn [_]
+                   (swap! calls inc)
+                   {:status 503 :body "{}" :headers {"retry-after" "0"}}))
+          c (assoc (with-transport test-client t)
+                   :retries {:max-attempts 2
+                             :initial-delay-ms 0
+                             :max-delay-ms 0})
+          result (fns/invoke c "x" {:retries false})]
+      (is (= :functions-http-error (:supabase/code result)))
+      (is (= 1 @calls)))))
+
+(deftest request-on-event-override-test
+  (testing "request handler receives lifecycle events"
+    (let [events (atom [])
+          [_ t] (stub-transport {:status 200 :body "{}" :headers {}})
+          result (fns/invoke (with-transport test-client t) "x"
+                             {:on-event #(swap! events conj %)})]
+      (is (= 200 (:status result)))
+      (is (= #{:request-start :request-end} (set (map :event @events))))))
+
+  (testing "request :on-event nil suppresses the client handler"
+    (let [client-events (atom [])
+          [_ t] (stub-transport {:status 200 :body "{}" :headers {}})
+          c (assoc (with-transport test-client t)
+                   :on-event #(swap! client-events conj %))
+          result (fns/invoke c "x" {:on-event nil})]
+      (is (= 200 (:status result)))
+      (is (empty? @client-events)))))
+
+;; ---------------------------------------------------------------------------
 ;; Per-call access token + update-auth
 ;; ---------------------------------------------------------------------------
 
@@ -250,4 +320,15 @@
   (testing "invalid opts returns anomaly"
     (let [res (fns/invoke test-client "x" {:method :wrong})]
       (is (error/anomaly? res))
-      (is (= :functions (:supabase/service res))))))
+      (is (= :functions (:supabase/service res)))))
+
+  (testing "invalid request-level HTTP options return anomalies"
+    (doseq [opts [{:retries "never"}
+                  {:on-event "not a function"}
+                  {:transport :invalid}
+                  {:log? "false"}]]
+      (let [res (fns/invoke test-client "x" opts)]
+        (is (error/anomaly? res) (str "expected anomaly for " opts))
+        (is (= "Invalid input" (:cognitect.anomalies/message res)))
+        (is (some? (:malli/explanation res)))
+        (is (= :functions (:supabase/service res)))))))

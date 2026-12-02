@@ -52,7 +52,16 @@
       (is (some? (:state conn))))))
 
 (deftest connect-rejects-invalid-opts
-  (is (error/anomaly? (rt/connect test-client {:bogus 1}))))
+  (is (error/anomaly? (rt/connect test-client {:bogus 1})))
+  (let [factory-calls (atom 0)
+        res (rt/connect test-client
+                        {:transport-factory (fn [& _] (swap! factory-calls inc))
+                         :http-fallback-opts {:transport :invalid}})]
+    (is (error/anomaly? res))
+    (is (= "Invalid input" (:cognitect.anomalies/message res)))
+    (is (some? (:malli/explanation res)))
+    (is (= :realtime (:supabase/service res)))
+    (is (zero? @factory-calls))))
 
 ;; ---------------------------------------------------------------------------
 ;; channel construction
@@ -367,6 +376,22 @@
               (CompletableFuture/completedFuture response)))]
     [captured t]))
 
+(defn scripted-http-transport
+  "Captures each request and returns responses in order."
+  [responses]
+  (let [requests (atom [])
+        response-for
+        (fn [req]
+          (let [attempt (count (swap! requests conj req))]
+            (nth responses
+                 (min (dec attempt)
+                      (dec (count responses))))))
+        t (reify transport/Transport
+            (execute [_ req] (response-for req))
+            (execute-async [_ req]
+              (CompletableFuture/completedFuture (response-for req))))]
+    [requests t]))
+
 (defn- with-http-conn
   "Connects with the recording WS transport plus a stub HTTP transport.
   The socket is never opened, so status stays `:connecting`. `f` receives
@@ -398,6 +423,78 @@
         (is (= {:messages [{:topic "realtime:r" :event "ping" :payload {:n 1}}]}
                (proto/parse-frame (:body @captured))))))))
 
+(deftest broadcast-http-fallback-options-enable-without-legacy-flag
+  (with-http-conn {:http-fallback-opts {:timeout 1250}}
+    (fn [conn rt captured]
+      (let [ch (rt/channel conn "r")
+            res (rt/broadcast ch "ping" {:n 1})]
+        (is (= ch res))
+        (is (= 1250 (:timeout @captured)))
+        (is (empty? @(:sent rt)))
+        (is (empty? (:push-buf (conn/channel-state conn "realtime:r"))))))))
+
+(deftest broadcast-http-fallback-explicit-false-wins-over-options
+  (with-http-conn {:http-fallback? false
+                   :http-fallback-opts {:timeout 1250}}
+    (fn [conn _ captured]
+      (let [ch (rt/channel conn "r")]
+        (is (= ch (rt/broadcast ch "ping" {:n 1})))
+        (is (nil? @captured))
+        (is (= 1 (count (:push-buf (conn/channel-state conn "realtime:r")))))))))
+
+(deftest broadcast-http-fallback-applies-request-scoped-options
+  (let [[client-requests client-transport]
+        (scripted-http-transport [{:status 200 :body "{}" :headers {}}])
+        [fallback-requests fallback-transport]
+        (scripted-http-transport [{:status 503
+                                   :body "{\"error\":\"retry\"}"
+                                   :headers {"retry-after" "0"}}
+                                  {:status 200 :body "{}" :headers {}}])
+        client (assoc test-client :transport client-transport)
+        ws (recording-transport)
+        ws-calls (atom 0)
+        ws-factory (fn [url headers handlers]
+                     (swap! ws-calls inc)
+                     ((:factory ws) url headers handlers))
+        events (atom [])
+        conn (rt/connect client {:transport-factory ws-factory
+                                 :heartbeat-ms 60000
+                                 :http-fallback-opts
+                                 {:timeout 4321
+                                  :retries {:max-attempts 2
+                                            :initial-delay-ms 1
+                                            :max-delay-ms 1}
+                                  :on-event #(swap! events conj %)
+                                  :transport fallback-transport
+                                  :log? false}})]
+    (try
+      (let [ch (rt/channel conn "r")
+            result (rt/broadcast ch "ping" {:n 1})
+            client-info (:client-info (:client conn))]
+        (is (= ch result))
+        (is (= 1 @ws-calls) "the WS transport factory is only used to connect")
+        (is (= 2 (count @fallback-requests)) "the transient response is retried")
+        (is (every? #(= 4321 (:timeout %)) @fallback-requests))
+        (is (empty? @client-requests) "the fallback transport overrides client transport")
+        (is (empty? @(:sent ws)) "fallback does not send a WebSocket frame")
+        (is (= [:request-start :request-retry :request-start :request-end]
+               (mapv :event @events)))
+        (is (every? #(= :realtime (:service %)) @events))
+        (is (every? #(= client-info (:client-info %)) @events))
+        (is (= (client/format-client-info client-info)
+               (get-in (first @fallback-requests) [:headers "x-client-info"]))))
+      (finally
+        (rt/disconnect conn)))))
+
+(deftest broadcast-http-fallback-empty-options-preserve-default
+  (doseq [fallback-opts [nil {}]]
+    (with-http-conn {:http-fallback-opts fallback-opts}
+      (fn [conn _ captured]
+        (let [ch (rt/channel conn "r")]
+          (rt/broadcast ch "ping" {:n 1})
+          (is (nil? @captured))
+          (is (= 1 (count (:push-buf (conn/channel-state conn "realtime:r"))))))))))
+
 (deftest broadcast-buffers-when-fallback-not-enabled
   (with-http-conn {}
     (fn [conn _ captured]
@@ -407,7 +504,7 @@
         (is (= 1 (count (:push-buf (conn/channel-state conn "realtime:r")))))))))
 
 (deftest broadcast-with-ack-never-falls-back
-  (with-http-conn {:http-fallback? true}
+  (with-http-conn {:http-fallback-opts {:timeout 1250}}
     (fn [conn _ captured]
       (let [ch (rt/channel conn "r" {:config {:broadcast {:ack true}}})]
         (rt/broadcast-with-ack ch "ping" {:n 1})
@@ -555,10 +652,10 @@
       ((:open rt))
       (let [ch (rt/channel conn "r")]
         (join-channel! rt ch)
-        (let [ack-ref (rt/broadcast-with-ack ch "ping" {})]
-          (let [res (rt/wait-for-ack ch ack-ref {:timeout-ms 50})]
-            (is (error/anomaly? res))
-            (is (= :ack-timeout (:supabase/code res)))))))))
+        (let [ack-ref (rt/broadcast-with-ack ch "ping" {})
+              res (rt/wait-for-ack ch ack-ref {:timeout-ms 50})]
+          (is (error/anomaly? res))
+          (is (= :ack-timeout (:supabase/code res))))))))
 
 (deftest wait-for-ack-unknown-ref
   (with-conn

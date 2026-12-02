@@ -91,7 +91,7 @@
 ;; ---------------------------------------------------------------------------
 
 (deftest upsert-channel-initializes
-  (let [[conn rt] (connect-test)]
+  (let [[conn _rt] (connect-test)]
     (try
       (let [cs (conn/upsert-channel! conn "realtime:r" {:private false})]
         (is (= :idle (:state cs)))

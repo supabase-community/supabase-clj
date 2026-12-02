@@ -20,10 +20,11 @@
     io.github.supabase-community/postgrest {:local/root "postgrest"},
     io.github.supabase-community/functions {:local/root "functions"}},
    :extra-paths
-   ["core/test"
-    "auth/test"
-    "storage/test"
-    "realtime/test"
-    "postgrest/test"
-    "functions/test"],
+    ["core/test"
+     "auth/test"
+     "storage/test"
+     "realtime/test"
+     "postgrest/test"
+     "functions/test"
+     "test"],
    :main-opts ["-m" "kaocha.runner"]}}}

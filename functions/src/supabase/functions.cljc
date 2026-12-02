@@ -230,6 +230,12 @@
                         it degrades to `:byte-array`.
     - `:timeout`      — milliseconds (default 15000).
     - `:access-token` — override the client's access token for this call.
+    - `:retries`      — retry policy override (`true`, max-attempts integer,
+                        options map, or `false` to disable retries).
+    - `:on-event`     — request lifecycle event handler, or `nil` to disable
+                        the client's handler.
+    - `:transport`    — transport instance for this request.
+    - `:log?`         — enable or disable request logging for this call.
 
   ## Examples
 
@@ -241,25 +247,33 @@
    (or (client/ensure-client client)
        (specs/ensure-valid specs/InvokeOpts opts)
        (let [{:keys [body headers method region response-as timeout]} opts
-             method (or method :post)
-             timeout (or timeout 15000)
+             method        (or method :post)
+             timeout       (or timeout 15000)
              custom-headers (or headers {})
-             eff-client (effective-client client opts)
-             transport-as (pick-transport-as response-as)
-             base-req (-> (http/request eff-client)
-                          (http/with-client-info client-name version)
-                          (http/with-service-url :functions-url (str "/" function-name))
-                          (http/with-method method)
-                          (http/with-error-parser functions-error-parser)
-                          (http/with-timeout timeout)
-                          (http/with-headers custom-headers)
-                          ;; Disable core's default JSON decoder; we own decoding here.
-                          (http/with-decoder identity)
-                          (http/with-response-as transport-as))
-             req (cond-> base-req
-                   (some? body) (apply-body body custom-headers)
-                   (and region (not= :any region))
-                   (http/with-headers {"x-region" (name region)}))]
+             eff-client    (effective-client client opts)
+             transport-as  (pick-transport-as response-as)
+             base-req      (-> (http/request eff-client)
+                               (http/with-client-info client-name version)
+                               (http/with-service-url :functions-url (str "/" function-name))
+                               (http/with-method method)
+                               (http/with-error-parser functions-error-parser)
+                               (http/with-timeout timeout)
+                               (http/with-headers custom-headers)
+                                ;; Disable core's default JSON decoder; we own decoding here.
+                               (http/with-decoder identity)
+                               (http/with-response-as transport-as))
+             req           (cond-> base-req
+                             (some? body) (apply-body body custom-headers)
+                             (and region (not= :any region))
+                             (http/with-headers {"x-region" (name region)})
+                             (contains? opts :retries)
+                             (http/with-retries (:retries opts))
+                             (contains? opts :on-event)
+                             (http/with-on-event (:on-event opts))
+                             (contains? opts :transport)
+                             (http/with-transport (:transport opts))
+                             (contains? opts :log?)
+                             (http/with-logging (:log? opts)))]
          #?(:clj  (finalize-response (http/execute req) response-as)
             :cljs (-> (http/execute-async req)
                       (.then (fn [resp] (finalize-response resp response-as)))))))))

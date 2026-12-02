@@ -280,6 +280,17 @@
     (is (true? (:log? (-> (http/request test-client) http/with-logging))))
     (is (false? (:log? (-> (http/request test-client) (http/with-logging false)))))))
 
+(deftest log-enabled-request-override-test
+  (let [log-enabled? (deref (ns-resolve 'supabase.core.http 'log-enabled?))
+        logging-client (client/make-client base-url api-key :log? true)
+        quiet-client (client/make-client base-url api-key :log? false)]
+    (testing "request false disables client logging"
+      (is (false? (log-enabled? (-> (http/request logging-client)
+                                    (http/with-logging false))))))
+    (testing "request true enables logging when the client default is false"
+      (is (true? (log-enabled? (-> (http/request quiet-client)
+                                   (http/with-logging true))))))))
+
 ;; ---------------------------------------------------------------------------
 ;; execute via stub Transport
 ;; ---------------------------------------------------------------------------
@@ -478,6 +489,35 @@
       (is (= 503 (:http/status res)))
       (is (= 3 @calls)))))
 
+(deftest execute-retry-logging-respects-request-override-test
+  (let [logf-var (ns-resolve 'supabase.core.http 'logf)
+        logging-client (client/make-client base-url api-key
+                                           :log? true
+                                           :retries {:max-attempts 2
+                                                     :initial-delay-ms 1
+                                                     :max-delay-ms 2})]
+    (testing "request :log? false suppresses retry logging"
+      (let [messages (atom [])
+            [_ t] (scripted-transport [{:status 503 :body "{}" :headers {}}
+                                       {:status 200 :body "{}" :headers {}}])]
+        (with-redefs-fn {logf-var (fn [level msg] (swap! messages conj [level msg]))}
+          #(-> (http/request logging-client)
+               (http/with-service-url :auth-url "/")
+               (http/with-transport t)
+               (http/with-logging false)
+               http/execute))
+        (is (empty? @messages))))
+    (testing "client logging still applies when the request omits :log?"
+      (let [messages (atom [])
+            [_ t] (scripted-transport [{:status 503 :body "{}" :headers {}}
+                                       {:status 200 :body "{}" :headers {}}])]
+        (with-redefs-fn {logf-var (fn [level msg] (swap! messages conj [level msg]))}
+          #(-> (http/request logging-client)
+               (http/with-service-url :auth-url "/")
+               (http/with-transport t)
+               http/execute))
+        (is (seq @messages))))))
+
 (deftest execute-retry-after-test
   (testing "Retry-After header sets the retry delay"
     (let [events (atom [])
@@ -645,6 +685,18 @@
                 (http/with-transport t)
                 http/execute)]
       (is (= [:request-start :request-end] (mapv :event @events)))))
+
+  (testing "request :on-event nil disables the client handler"
+    (let [events (atom [])
+          c (client/make-client base-url api-key :on-event (fn [e] (swap! events conj e)))
+          [_ t] (stub-transport {:status 200 :body "{}" :headers {}})
+          res (-> (http/request c)
+                  (http/with-service-url :auth-url "/")
+                  (http/with-transport t)
+                  (http/with-on-event nil)
+                  http/execute)]
+      (is (= 200 (:status res)))
+      (is (empty? @events))))
 
   (testing "a throwing handler does not break the request"
     (let [_ (stub-transport {:status 200 :body "{}" :headers {}})

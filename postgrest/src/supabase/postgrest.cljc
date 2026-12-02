@@ -67,12 +67,19 @@
   "Threads the mappable per-request `from` options onto the request:
   `:headers` merge over the client's, `:schema` overrides the request
   schema (rendered as `Accept-Profile`/`Content-Profile` at execute
-  time), `:timeout` caps the request in milliseconds."
-  [req {:keys [headers schema timeout]}]
+  time), and the remaining options override their client-level
+  request-control defaults. Core uses explicit-presence semantics, so
+  `:on-event nil` and `:log? false` suppress inherited controls without
+  mutating the client."
+  [req {:keys [headers schema timeout retries on-event transport log?] :as opts}]
   (cond-> req
-    headers (http/with-headers headers)
-    schema  (assoc-in [:client :db :schema] schema)
-    timeout (http/with-timeout timeout)))
+    (contains? opts :headers)   (http/with-headers headers)
+    (contains? opts :schema)    (assoc-in [:client :db :schema] schema)
+    (contains? opts :timeout)   (http/with-timeout timeout)
+    (contains? opts :retries)   (http/with-retries retries)
+    (contains? opts :on-event)  (http/with-on-event on-event)
+    (contains? opts :transport) (http/with-transport transport)
+    (contains? opts :log?)      (http/with-logging log?)))
 
 (defn from
   "Starts a builder bound to `table`. Returns a request map you can
@@ -87,13 +94,12 @@
       the `Accept-Profile` (reads) / `Content-Profile` (mutations)
       header. Same as threading [[schema]].
     * `:timeout`: per-request timeout in milliseconds.
-
-  supabase-js also takes `fetch`, `wrapFetch`, `urlLengthLimit` and
-  `retry` here; none of those map onto this SDK's transport: retry is
-  already first-class per request via [[with-retries]] (and the
-  client's `:retries`), and swapping the fetch implementation is a
-  browser concern the transport seam
-  (`supabase.core.http/with-transport`) replaces."
+    * `:retries`: per-request retry policy; `false` disables retries,
+      including the default GET/HEAD policy.
+    * `:on-event`: per-request telemetry handler, or `nil` to suppress the
+      client's handler.
+    * `:transport`: per-request `supabase.core.transport/Transport`.
+    * `:log?`: enables or disables request logging for this request."
   ([c table]
    (from c table {}))
   ([c table opts]
@@ -305,6 +311,11 @@
 
 ;; Request options
 (def with-retries http/with-retries)
+(def with-timeout http/with-timeout)
+(def with-on-event http/with-on-event)
+(def with-transport http/with-transport)
+(def with-logging http/with-logging)
+(def with-headers http/with-headers)
 
 ;; RLS headers
 (def with-access-token rls/with-access-token)

@@ -297,13 +297,36 @@
   "POSTs a broadcast to the Realtime REST endpoint. Returns nil on success
   or the anomaly from the request. ClojureScript: returns a `js/Promise`
   of that value."
-  [client topic event payload]
+  [client fallback-opts topic event payload]
   (let [req (-> (http/request client)
                 (http/with-service-url :realtime-url "/api/broadcast")
                 (http/with-method :post)
                 (http/with-body {:messages [{:topic topic
                                              :event event
                                              :payload payload}]}))
+        req (if (contains? fallback-opts :timeout)
+              (http/with-timeout req (:timeout fallback-opts))
+              req)
+        req (if (contains? fallback-opts :retries)
+              (http/with-retries req (:retries fallback-opts))
+              req)
+        has-on-event? (contains? fallback-opts :on-event)
+        on-event (if has-on-event?
+                   (:on-event fallback-opts)
+                   (:on-event client))
+        req (if (or has-on-event? on-event)
+              (http/with-on-event
+                req
+                (when on-event
+                  (fn [event]
+                    (on-event (assoc event :client-info (:client-info client))))))
+              req)
+        req (if (contains? fallback-opts :transport)
+              (http/with-transport req (:transport fallback-opts))
+              req)
+        req (if (contains? fallback-opts :log?)
+              (http/with-logging req (:log? fallback-opts))
+              req)
         ok-or-anomaly (fn [resp] (when (error/anomaly? resp) resp))]
     #?(:clj  (ok-or-anomaly (http/execute req))
        :cljs (.then (http/execute-async req) ok-or-anomaly))))
@@ -312,19 +335,21 @@
   "Sends a broadcast message on `ch`. Buffered until the channel joins.
   Returns `ch`.
 
-  When the connection was opened with `:http-fallback? true` and the socket
-  is not `:open`, the broadcast is sent over HTTP POST to `/api/broadcast`
-  instead of buffering — mirrors realtime-ex. In that case returns `ch` on
-  HTTP success, or the anomaly from the failed request (ClojureScript: a
-  `js/Promise` of that value). Broadcasts sent via `broadcast-with-ack`
-  never fall back; they buffer like today."
+   When the connection was opened with `:http-fallback? true` or non-empty
+   `:http-fallback-opts` and the socket is not `:open`, the broadcast is sent
+   over HTTP POST to `/api/broadcast` instead of buffering — mirrors
+   realtime-ex. Explicit `:http-fallback?` takes precedence over the options
+   map. In that case returns `ch` on HTTP success, or the anomaly from the
+   failed request (ClojureScript: a `js/Promise` of that value). Broadcasts
+   sent via `broadcast-with-ack` never fall back; they buffer like today."
   [ch event payload]
   (let [c (channel-conn ch)
-        topic (:topic ch)]
-    (if (and (:http-fallback? c)
+        topic (:topic ch)
+        {:keys [enabled? opts]} (:http-fallback c)]
+    (if (and enabled?
              (not= :open (:status @(:state c))))
-      #?(:clj  (or (http-broadcast! (:client c) topic event payload) ch)
-         :cljs (.then (http-broadcast! (:client c) topic event payload)
+      #?(:clj  (or (http-broadcast! (:client c) opts topic event payload) ch)
+         :cljs (.then (http-broadcast! (:client c) opts topic event payload)
                       (fn [anomaly] (or anomaly ch))))
       (let [cs (conn/channel-state c topic)
             ref (new-ref ch)

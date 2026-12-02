@@ -23,10 +23,10 @@ jobs:
           clj-kondo: latest
 
       - name: Lint all modules
-        run: clj-kondo --lint core/src core/test core/test-cljs auth/src auth/test auth/test-cljs postgrest/src postgrest/test-cljs storage/src storage/test storage/test-cljs functions/src functions/test-cljs realtime/src realtime/test-cljs --fail-level error
+        run: clj-kondo --lint core/src core/test core/test-cljs auth/src auth/test auth/test-cljs postgrest/src postgrest/test postgrest/test-cljs storage/src storage/test storage/test-cljs functions/src functions/test functions/test-cljs realtime/src realtime/test realtime/test-cljs test --fail-level error
 
       - name: Check formatting
-        run: clojure -M:fmt check core/src core/test core/test-cljs auth/src auth/test auth/test-cljs postgrest/src postgrest/test-cljs storage/src storage/test storage/test-cljs functions/src functions/test-cljs realtime/src realtime/test-cljs
+        run: clojure -M:fmt check core/src core/test core/test-cljs auth/src auth/test auth/test-cljs postgrest/src postgrest/test postgrest/test-cljs storage/src storage/test storage/test-cljs functions/src functions/test functions/test-cljs realtime/src realtime/test realtime/test-cljs test
 
   test:
     runs-on: ubuntu-latest

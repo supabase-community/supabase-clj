@@ -99,6 +99,39 @@
                         (done)))
                (.catch (fn [e] (is false (str e)) (done)))))))
 
+(deftest execute-async-client-on-event-test
+  (async done
+         (let [events (atom [])
+               c (client/make-client "https://abc.supabase.co" "key"
+                                     :on-event (fn [event] (swap! events conj event)))
+               req (-> (http/request c)
+                       (http/with-service-url :auth-url "/x")
+                       (http/with-transport (fake-transport
+                                             (fn [_] {:status 200 :headers {} :body "{}"}))))]
+           (-> (http/execute-async req)
+               (.then (fn [resp]
+                        (is (= 200 (:status resp)))
+                        (is (= [:request-start :request-end] (mapv :event @events)))
+                        (done)))
+               (.catch (fn [e] (is false (str e)) (done)))))))
+
+(deftest execute-async-request-on-event-nil-test
+  (async done
+         (let [events (atom [])
+               c (client/make-client "https://abc.supabase.co" "key"
+                                     :on-event (fn [event] (swap! events conj event)))
+               req (-> (http/request c)
+                       (http/with-service-url :auth-url "/x")
+                       (http/with-transport (fake-transport
+                                             (fn [_] {:status 200 :headers {} :body "{}"})))
+                       (http/with-on-event nil))]
+           (-> (http/execute-async req)
+               (.then (fn [resp]
+                        (is (= 200 (:status resp)))
+                        (is (empty? @events))
+                        (done)))
+               (.catch (fn [e] (is false (str e)) (done)))))))
+
 (deftest execute-sync-throws-test
   (is (thrown? js/Error
                (http/execute (http/request (test-client))))))

@@ -82,3 +82,60 @@
                         (is (instance? js/Uint8Array (:body resp)))
                         (done)))
                (.catch (fn [e] (is false (str e)) (done)))))))
+
+(deftest invoke-request-transport-test
+  (async done
+         (let [client-calls (atom 0)
+               request-calls (atom 0)
+               client-transport (fake-transport
+                                 (fn [_]
+                                   (swap! client-calls inc)
+                                   {:status 200 :headers {} :body "client"}))
+               request-transport (fake-transport
+                                  (fn [_]
+                                    (swap! request-calls inc)
+                                    {:status 200 :headers {} :body "request"}))]
+           (-> (fns/invoke (test-client {:transport client-transport}) "x"
+                           {:transport request-transport})
+               (.then (fn [resp]
+                        (is (= "request" (:body resp)))
+                        (is (= 0 @client-calls))
+                        (is (= 1 @request-calls))
+                        (done)))
+               (.catch (fn [e] (is false (str e)) (done)))))))
+
+(deftest invoke-request-retries-test
+  (async done
+         (let [calls (atom 0)
+               t (fake-transport
+                  (fn [_]
+                    (if (= 1 (swap! calls inc))
+                      {:status 503
+                       :headers {"retry-after" "0"}
+                       :body "{}"}
+                      {:status 200 :headers {} :body "{}"})))]
+           (-> (fns/invoke (test-client {:transport t}) "x"
+                           {:retries {:max-attempts 2
+                                      :initial-delay-ms 0
+                                      :max-delay-ms 0}})
+               (.then (fn [resp]
+                        (is (= 200 (:status resp)))
+                        (is (= 2 @calls))
+                        (done)))
+               (.catch (fn [e] (is false (str e)) (done)))))))
+
+(deftest invoke-request-on-event-test
+  (async done
+         (let [client-events (atom [])
+               request-events (atom [])
+               t (fake-transport (fn [_] {:status 200 :headers {} :body "{}"}))
+               c (test-client {:transport t
+                               :on-event #(swap! client-events conj %)})]
+           (-> (fns/invoke c "x" {:on-event #(swap! request-events conj %)})
+               (.then (fn [resp]
+                        (is (= 200 (:status resp)))
+                        (is (= #{:request-start :request-end}
+                               (set (map :event @request-events))))
+                        (is (empty? @client-events))
+                        (done)))
+               (.catch (fn [e] (is false (str e)) (done)))))))
