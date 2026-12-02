@@ -22,7 +22,7 @@
     - `map`              → `application/json`
     - printable `String` → `text/plain`
     - `byte[]`           → `application/octet-stream`
-    - `File`/`InputStream` → caller sets `content-type`
+    - `File`/`InputStream` → JVM only; caller sets `content-type`
 
   A `content-type` already present in `:headers` always wins.
 

@@ -32,7 +32,7 @@
   or an anomaly map on failure. On ClojureScript, HTTP operations return a
   `js/Promise` resolving to the same response or anomaly. `from` and
   `get-public-url` are synchronous on both platforms. Uploads accept strings
-  or `js/Uint8Array`; downloads return byte arrays on ClojureScript, and the
+  or `js/Uint8Array`; downloads return `js/Uint8Array` on ClojureScript, and the
   `:stream` response is JVM-only. See
   https://supabase.com/docs/reference/javascript/storage-api"
   (:refer-clojure :exclude [remove update exists?])
@@ -776,8 +776,11 @@
       (:headers opts) (merge (:headers opts)))))
 
 (defn upload
-  "Uploads `body` (bytes / InputStream / File / string) to `path` in the
-  bucket via POST. Fails if the object already exists unless `:upsert`.
+  "Uploads `body` to `path` in the bucket via POST. On the JVM, `body` may be
+  `byte[]`, `InputStream`, `File`, or a string. On ClojureScript, it may be a
+  string or `js/Uint8Array`.
+
+  Fails if the object already exists unless `:upsert`.
 
   ## Options
 
@@ -898,13 +901,14 @@
 (defn download
   "Downloads the object at `path` from a private bucket.
 
-  Returns `{:status :body :headers}`. By default `:body` is a byte
-  array; pass `:response-as :stream` to receive a `java.io.InputStream`
-  (the caller is responsible for closing it).
+  Returns `{:status :body :headers}`. By default `:body` is a byte array
+  (`byte[]` on the JVM, `js/Uint8Array` on ClojureScript). On the JVM,
+  pass `:response-as :stream` to receive a `java.io.InputStream` (the
+  caller is responsible for closing it). `:stream` is JVM-only.
 
   ## Options
 
-  * `:response-as` — `:byte-array` (default) or `:stream`
+  * `:response-as` — `:byte-array` (default), or JVM-only `:stream`
   * `:range` — `[start end]` inclusive byte range for a partial download
   * `:transform` — image transform map (renders via render/image)
   * `:cache-nonce` — value for the `cacheNonce` query param (cache busting)

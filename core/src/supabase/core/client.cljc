@@ -32,7 +32,7 @@
        :functions-url  \"https://abc.supabase.co/functions/v1\"
        :realtime-url   \"https://abc.supabase.co/realtime/v1\"
        :db             {:schema \"public\"}
-       :client-info    {\"supabase-clj\" \"0.7.0\"}
+       :client-info    {\"supabase-clj\" \"0.8.1\"}
        :global         {:headers {}}
        :auth           {:auto-refresh-token true, :flow-type \"implicit\", ...}
        :storage        {:use-new-hostname false}}
@@ -212,9 +212,9 @@
   `x-client-info` header value: entries sorted by name, joined as
   `\"name/version; name/version\"`.
 
-      (format-client-info {\"supabase-clj\" \"0.7.0\"
-                           \"supabase-clj-postgrest\" \"1.3.0\"})
-      ;; => \"supabase-clj/0.7.0; supabase-clj-postgrest/1.3.0\""
+      (format-client-info {\"supabase-clj\" \"0.8.1\"
+                           \"supabase-clj-postgrest\" \"1.6.1\"})
+      ;; => \"supabase-clj/0.8.1; supabase-clj-postgrest/1.6.1\""
   [client-info]
   (->> (sort-by key client-info)
        (map (fn [[name v]] (str name "/" v)))
@@ -226,7 +226,7 @@
   before issuing requests so the header identifies every SDK layer in use.
 
       (-> client
-          (client/with-client-info \"supabase-clj-postgrest\" \"1.3.0\"))"
+          (client/with-client-info \"supabase-clj-postgrest\" \"1.6.1\"))"
   [client name version]
   (assoc-in client [:client-info name] version))
 

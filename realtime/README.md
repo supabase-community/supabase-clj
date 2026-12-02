@@ -1,7 +1,7 @@
 # io.github.supabase-community/realtime
 
 WebSocket-based Realtime integration for Supabase. Subscribe to Postgres
-changes, exchange broadcast messages, and track presence — all over a
+changes, exchange broadcast messages, and track presence over a
 single multiplexed connection.
 
 ## Installation
@@ -9,7 +9,7 @@ single multiplexed connection.
 ```clojure
 ;; deps.edn
 {:deps
- {io.github.supabase-community/core {:mvn/version "1.0.0"}
+ {io.github.supabase-community/core {:mvn/version "0.8.1"}
   io.github.supabase-community/realtime {:mvn/version "1.6.1"}}} ;; x-release-please-version
 ```
 
@@ -92,17 +92,31 @@ the channel lands in `:errored` with the reason delivered to `:on-error`.
 server-side. The options are stored on the channel and reused on reconnect
 rejoins. No effect on channels without postgres_changes bindings.
 
-## v0.1.0 scope
+## Connection and broadcast behavior
 
-**In:** postgres_changes, broadcast send/receive, basic presence, manual
-`set-auth`, heartbeat, multi-channel per connection.
+Connections automatically reconnect after an unexpected close by default.
+Set `:auto-reconnect? false` in `rt/connect` to disable this behavior.
 
-**Deferred to v0.2+:** auto-reconnect, broadcast ack / `wait_for_ack`,
-HTTP fallback for broadcasts, binary v2 protocol, exponential backoff,
-auto token refresh tied to the auth module.
+Plain `broadcast` can use an HTTP fallback when the WebSocket is not open.
+`:http-fallback?` is the legacy boolean connection option and defaults to
+`false`. `:http-fallback-opts` is a connection-scoped request-options map
+that accepts `:timeout`, `:retries`, `:on-event`, `:transport`, and
+`:log?`. A non-empty options map enables fallback unless
+`:http-fallback?` is explicitly set. An explicit `:http-fallback?` takes
+precedence over the options map, so `:http-fallback? false` disables
+fallback even when options are present. The `:transport` key inside
+`:http-fallback-opts` only overrides HTTP fallback requests; the WebSocket
+transport comes independently from `:transport-factory` passed to
+`rt/connect`. Only plain `broadcast` uses this fallback;
+`broadcast-with-ack` remains WebSocket-only.
 
-A dropped WebSocket stays dropped — the caller is responsible for noticing
-via `:on-error` and re-`connect`ing if needed.
+For acknowledged broadcasts, set
+`:config {:broadcast {:ack true}}` on the channel, call
+`broadcast-with-ack` to get an acknowledgement reference, then call
+`wait-for-ack`. The wait defaults to 5000 ms.
+
+Browser WebSocket APIs do not let callers set custom upgrade headers. On
+ClojureScript, the WebSocket transport ignores supplied upgrade headers.
 
 ## License
 

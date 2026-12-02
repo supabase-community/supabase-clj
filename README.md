@@ -5,12 +5,12 @@ Supabase Community Clojure SDK
 ```clojure
 ;; deps.edn
 {:deps
-  {io.github.supabase-community/core      {:mvn/version "0.3.0"}  ;; base SDK
-   io.github.supabase-community/auth      {:mvn/version "0.1.0"}  ;; auth integration
-   io.github.supabase-community/postgrest {:mvn/version "0.1.0"}  ;; postgrest integration
-   io.github.supabase-community/storage   {:mvn/version "0.1.0"}  ;; storage integration
-   io.github.supabase-community/functions {:mvn/version "0.1.0"}  ;; edge functions integration
-   io.github.supabase-community/realtime  {:mvn/version "0.1.0"}}} ;; realtime integration
+  {io.github.supabase-community/core      {:mvn/version "0.8.1"}  ;; base SDK
+   io.github.supabase-community/auth      {:mvn/version "0.8.1"}  ;; auth integration
+   io.github.supabase-community/postgrest {:mvn/version "1.6.1"}  ;; postgrest integration
+   io.github.supabase-community/storage   {:mvn/version "0.7.1"}  ;; storage integration
+   io.github.supabase-community/functions {:mvn/version "0.2.1"}  ;; edge functions integration
+   io.github.supabase-community/realtime  {:mvn/version "1.6.1"}}} ;; realtime integration
 ```
 
 Individual product client documentation:
@@ -21,6 +21,9 @@ Individual product client documentation:
 - [Realtime](realtime/)
 - [Postgrest](postgrest/)
 - [Functions](functions/)
+
+Core documentation covers client-info, platform behavior, and request
+controls; each module README documents its service API.
 
 Task-oriented recipes (ClojureScript setup, MFA recovery codes, bucket
 lifecycle rules, object versioning): [Cookbook](COOKBOOK.md)

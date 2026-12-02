@@ -5,6 +5,9 @@ client built with `supabase.core.client/make-client` and walks one
 workflow end to end.
 
 - [ClojureScript setup](#clojurescript-setup)
+- [Storage in ClojureScript](#storage-in-clojurescript)
+- [Request-level controls](#request-level-controls)
+- [Reading client-info](#reading-client-info)
 - [MFA recovery codes](#mfa-recovery-codes)
 - [Bucket lifecycle rules](#bucket-lifecycle-rules)
 - [Object versioning](#object-versioning)
@@ -21,9 +24,10 @@ Depend on the modules you use, same coordinates as on the JVM:
 
 ```clojure
 ;; deps.edn
-{:deps {io.github.supabase-community/core     {:mvn/version "0.8.0"}
-        io.github.supabase-community/auth     {:mvn/version "0.7.0"}
-        io.github.supabase-community/realtime {:mvn/version "1.5.0"}}}
+{:deps {io.github.supabase-community/core     {:mvn/version "0.8.1"}
+        io.github.supabase-community/auth     {:mvn/version "0.8.1"}
+        io.github.supabase-community/storage  {:mvn/version "0.7.1"}
+        io.github.supabase-community/realtime {:mvn/version "1.6.1"}}}
 ```
 
 A minimal shadow-cljs build needs no SDK-specific configuration:
@@ -39,9 +43,9 @@ A minimal shadow-cljs build needs no SDK-specific configuration:
 ### Promises, not values
 
 On ClojureScript every operation that performs HTTP (auth, postgrest,
-functions) returns a `js/Promise` resolving to the same response map the
-JVM returns directly. There is no synchronous `execute` — calling one
-throws. Handle results with `.then` / `->`:
+storage, functions) returns a `js/Promise` resolving to the same response
+map the JVM returns directly. There is no synchronous `execute` — calling
+one throws. Handle results with `.then` / `->`:
 
 ```clojure
 (require '[supabase.auth :as auth]
@@ -112,8 +116,9 @@ identical to the JVM quick start:
 
 Two ClojureScript-only details:
 
-- `broadcast-with-ack` / `wait-for-ack` return `js/Promise`s instead of
-  parking on a latch.
+- `wait-for-ack` returns a `js/Promise` on ClojureScript instead of blocking
+  the calling thread as on the JVM. `broadcast-with-ack` returns an
+  ack-reference string on both platforms.
 - For tests, inject a fake socket with `:transport-factory`
   `(fn [url headers handlers] ...)` — see `realtime/test-cljs` in the
   repo for a recording-transport example.
@@ -126,15 +131,111 @@ Two ClojureScript-only details:
 - **JSON**: `js/JSON` behind the `supabase.core.json` seam; response
   bodies are keywordized the same way as on the JVM.
 - **Retries and telemetry**: `:on-event` callbacks and the retry policy
-  behave the same; retry delays use `js/setTimeout`.
+  behave the same; ClojureScript retry delays use `js/setTimeout`.
 - **Auth lock semantics**: supabase-js serializes auth operations with a
   cross-tab lock (`navigator.locks`). This SDK does not — if your app
   runs in multiple tabs, coordinate refresh through your session store
   (last write wins is usually fine, since refresh tokens rotate and the
   losing tab's next refresh will fail cleanly with an anomaly).
-- **Storage**: the storage module is JVM-only for now; call the Storage
-  REST API via `fetch` or use supabase-js from ClojureScript if you need
-  uploads in the browser.
+- **Storage**: ClojureScript uploads accept strings or `js/Uint8Array`
+  bodies, and downloads return a `js/Uint8Array`. `InputStream`, `File`,
+  and `:stream` downloads are JVM-only.
+
+## Storage in ClojureScript
+
+Storage HTTP operations return Promises on ClojureScript. Upload text or
+binary bytes, then consume the downloaded bytes from the response body:
+
+```clojure
+(require '[supabase.storage :as storage]
+         '[supabase.core.error :as error])
+
+(def bucket (storage/from client "avatars"))
+(def file-bytes (js/Uint8Array. #js [1 2 3 4]))
+
+(-> (storage/upload bucket "greeting.txt" "Hello from ClojureScript"
+                    {:content-type "text/plain;charset=UTF-8"})
+    (.then (fn [result]
+             (when (error/anomaly? result)
+               (js/console.error (:cognitect.anomalies/message result))))))
+
+(-> (storage/upload bucket "sample.bin" file-bytes
+                    {:content-type "application/octet-stream"})
+    (.then (fn [result]
+             (when (error/anomaly? result)
+               (js/console.error (:cognitect.anomalies/message result))))))
+
+(-> (storage/download bucket "sample.bin")
+    (.then (fn [result]
+             (if (error/anomaly? result)
+               (js/console.error (:cognitect.anomalies/message result))
+               (let [bytes (:body result)]
+                 ;; bytes is a js/Uint8Array
+                 (js/console.log (.-byteLength bytes)))))))
+```
+
+The JVM also accepts `InputStream` and `File` upload bodies and can return
+an `InputStream` with `{:response-as :stream}`. Those forms are not
+available in ClojureScript.
+
+## Request-level controls
+
+Set defaults such as transport, logging, telemetry, and retries on the
+client. Override them on an individual request with the HTTP request
+helpers. Timeout is request-level only:
+
+```clojure
+(require '[supabase.core.client :as supabase]
+         '[supabase.core.http :as http])
+
+(def client-with-defaults
+  (supabase/make-client url key
+    :transport shared-transport
+    :log? true
+    :on-event report-event
+    :retries true))
+
+(-> (http/request client-with-defaults)
+    (http/with-service-url :storage-url "/bucket")
+    (http/with-timeout 5000)
+    (http/with-transport one-off-transport)
+    (http/with-logging false)
+    (http/with-on-event nil)
+    (http/with-retries false)
+    (http/execute-async))
+```
+
+The explicit `false` and `nil` values disable the client-level logging,
+telemetry, and retry settings for this request. A request transport
+replaces the client transport; omit `with-transport` to keep the client
+default. `one-off-transport` must implement
+`supabase.core.transport/Transport`.
+
+## Reading client-info
+
+The client map includes the core SDK entry. Service modules add their own
+`supabase-clj-auth`, `supabase-clj-postgrest`, `supabase-clj-storage`,
+`supabase-clj-functions`, or `supabase-clj-realtime` entry to the outgoing
+request header. Entries supplied with `:client-info` merge over the core
+default.
+
+```clojure
+(require '[supabase.core.client :as client])
+
+(:client-info client)
+;; => {"supabase-clj" "0.8.1"}
+
+(client/format-client-info (:client-info client))
+;; => "supabase-clj/0.8.1"
+
+(-> client
+    (client/with-client-info "supabase-clj-postgrest" "1.6.1")
+    :client-info)
+;; => {"supabase-clj" "0.8.1", "supabase-clj-postgrest" "1.6.1"}
+```
+
+Service calls add their module entry to the request they build; because
+clients are immutable, that enriched map is not written back to `client`.
 
 ## MFA recovery codes
 

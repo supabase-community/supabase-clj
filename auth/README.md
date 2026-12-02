@@ -7,7 +7,7 @@ Authentication and user management for the Supabase Clojure SDK. Wraps the [Auth
 ```clojure
 ;; deps.edn
 {:deps
- {io.github.supabase-community/core {:mvn/version "0.2.0"}
+ {io.github.supabase-community/core {:mvn/version "0.8.1"}
   io.github.supabase-community/auth {:mvn/version "0.8.1"}}} ;; x-release-please-version
 ```
 
@@ -30,6 +30,11 @@ Authentication and user management for the Supabase Clojure SDK. Wraps the [Auth
 ```
 
 Each function returns `{:status :body :headers}` on success, or an anomaly map on failure. Check with `supabase.core.error/anomaly?`.
+
+Auth request controls are configured on the client, not per request. Pass
+`:retries`, `:on-event`, `:transport`, and `:log?` to
+`client/make-client`. The fixed-arity Auth APIs do not accept per-request
+options.
 
 ## Session & identity lifecycle
 
@@ -68,7 +73,11 @@ Each function returns `{:status :body :headers}` on success, or an anomaly map o
 (auth/get-server-settings c)
 ```
 
-### Verifying JWTs locally — `get-claims`
+Auth functions do not persist sessions. For session-store patterns on the JVM
+and in the browser, see the
+[session-store guidance in COOKBOOK.md](../COOKBOOK.md#browser-auth-flow).
+
+### Verifying JWTs locally: `get-claims`
 
 `get-claims` verifies a Supabase JWT and returns `{:claims {...} :header {...}}`.
 Asymmetric tokens (`RS256`, `ES256`) are verified **locally** against the
@@ -82,9 +91,9 @@ legacy `HS256` tokens fall back to a server-side `get-user` check.
 
 ## Admin API
 
-`supabase.auth.admin` wraps the service-role endpoints. Build the client with the
-**service-role key** — these calls bypass Row-Level Security and must never run
-in a browser.
+`supabase.auth.admin` wraps the service-role endpoints and is JVM-only
+(`auth/admin.clj`). Build the client with the **service-role key**. These
+calls bypass Row-Level Security and must never run in a browser.
 
 ```clojure
 (require '[supabase.auth.admin :as admin])
@@ -101,6 +110,9 @@ in a browser.
 (admin/sign-out svc "<access-token>" "global")
 ```
 
+The Ring integration in `supabase.auth.ring` (`auth/ring.clj`) is also
+JVM-only.
+
 ## Validation
 
 All functions validate the client and credentials before issuing the request. Validation failures return an anomaly with a malli explanation:
@@ -113,7 +125,7 @@ All functions validate the client and credentials before issuing the request. Va
 ;;     :supabase/service             :auth}
 ```
 
-Schemas live in [`supabase.auth.specs`](src/supabase/auth/specs.clj).
+Schemas live in [`supabase.auth.specs`](src/supabase/auth/specs.cljc).
 
 ## Auth error details
 

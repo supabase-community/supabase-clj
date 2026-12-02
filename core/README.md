@@ -45,12 +45,16 @@ Creates and manages immutable client configuration maps.
 (supabase/update-access-token my-client "new-jwt-token")
 
 ;; Register a service module in the x-client-info header
-(supabase/with-client-info my-client "supabase-clj-postgrest" "1.3.0")
+(supabase/with-client-info my-client "supabase-clj-postgrest" "1.6.1")
 ```
 
 The `:client-info` map is sent as a structured `x-client-info` header on
 every request (`"name/version; name/version"`). Service modules call
-`with-client-info` so the header identifies every SDK layer in use.
+`with-client-info` so the header identifies every SDK layer in use. The
+default entry is `supabase-clj/<core-version>`; each module adds its own
+entry (`supabase-clj-auth`, `-postgrest`, `-storage`, `-functions`, or
+`-realtime`) to its outgoing requests. A `:client-info` option passed to
+`make-client` is merged over the core default.
 
 #### Client Map Structure
 
@@ -64,7 +68,7 @@ every request (`"name/version; name/version"`). Service modules call
  :functions-url  "https://abc123.supabase.co/functions/v1"
  :realtime-url   "https://abc123.supabase.co/realtime/v1"
  :db             {:schema "public"}
- :client-info    {"supabase-clj" "0.6.1"}
+ :client-info    {"supabase-clj" "0.8.1"}
  :global         {:headers {}}
  :auth           {:auto-refresh-token true
                   :debug false
@@ -91,8 +95,9 @@ Composable HTTP request builder and executor.
 ;; Throwing variant
 (http/execute! req)  ;; throws ex-info on error
 
-;; Async variant
-@(http/execute-async req)  ;; returns CompletableFuture (js/Promise on ClojureScript)
+;; JVM async variant
+@(http/execute-async req)  ;; returns a CompletableFuture
+;; ClojureScript: (http/execute-async req) returns a js/Promise; do not deref or block.
 ```
 
 ### `supabase.core.transport`
@@ -131,6 +136,25 @@ override per request:
 Requests with non-replayable bodies (`InputStream`, multipart) are never
 retried.
 
+Other request controls are set on the request. Client-level `:transport`,
+`:log?`, and `:on-event` options act as defaults; request values override
+them. `:timeout` is request-level only. `with-logging` accepts `false` to
+disable client logging for one request, and `with-on-event` accepts `nil`
+to disable the client telemetry handler:
+
+```clojure
+(-> (http/request my-client)
+    (http/with-service-url :storage-url "/bucket")
+    (http/with-timeout 5000)
+    (http/with-transport one-off-transport)
+    (http/with-logging false)
+    (http/with-on-event nil)
+    (http/execute-async))
+```
+
+`one-off-transport` is a `supabase.core.transport/Transport` value. Omit
+`with-transport` to use the client transport or platform default.
+
 #### Telemetry
 
 Set `:on-event` on the client (or per request) to observe request
@@ -146,6 +170,9 @@ lifecycle events without any metrics dependency:
 
 Handler exceptions are logged and swallowed: telemetry never breaks a
 request.
+
+The request's `:on-event` value wins when present, including explicit
+`nil`; similarly, request `:log? false` disables a client-level `:log? true`.
 
 #### Response Format
 

@@ -1,7 +1,7 @@
 # io.github.supabase-community/postgrest
 
 PostgREST integration for Supabase. Idiomatic thread-first query builder
-over the REST API — SELECT / INSERT / UPSERT / UPDATE / DELETE, the full
+over the REST API: SELECT / INSERT / UPSERT / UPDATE / DELETE, the full
 operator set, filter composition, ordering, ranges, full-text search,
 aggregations, RPC, EXPLAIN.
 
@@ -10,7 +10,7 @@ aggregations, RPC, EXPLAIN.
 ```clojure
 ;; deps.edn
 {:deps
- {io.github.supabase-community/core {:mvn/version "1.0.0"}
+ {io.github.supabase-community/core {:mvn/version "0.8.1"}
   io.github.supabase-community/postgrest {:mvn/version "1.6.1"}}} ;; x-release-please-version
 ```
 
@@ -55,6 +55,33 @@ aggregations, RPC, EXPLAIN.
 
 ;; RPC (POST by default; pass {:get true} or {:head true} to switch)
 (-> (pg/rpc c "search_users" {:q "alice"})
+    (pg/execute))
+```
+
+RPC returns a request builder and remains thread-first: filters and transforms
+can be threaded after `pg/rpc`, then executed with `pg/execute`.
+
+## Request controls
+
+`pg/from` accepts per-request overrides through its `FromOpts` map:
+`:timeout`, `:retries`, `:on-event`, `:transport`, `:log?`, and
+`:headers`. These override the corresponding client defaults for that
+request. Explicit `:on-event nil` suppresses the client's event handler;
+`:log? false` disables client-level request logging.
+
+The same controls are available as exported thread-first helpers:
+`pg/with-timeout`, `pg/with-retries`, `pg/with-on-event`,
+`pg/with-transport`, `pg/with-logging`, and `pg/with-headers`.
+
+```clojure
+(-> (pg/from c "users")
+    (pg/select "*")
+    (pg/with-timeout 5000)
+    (pg/with-retries false)
+    (pg/with-on-event nil)
+    (pg/with-transport my-transport)
+    (pg/with-logging false)
+    (pg/with-headers {"x-request-id" "request-123"})
     (pg/execute))
 ```
 
@@ -170,7 +197,7 @@ access:
 
 ## Async & cancellation
 
-`execute-async` returns a cancellable `CompletableFuture`:
+`execute-async` returns a cancellable `CompletableFuture` on the JVM:
 
 ```clojure
 (def fut (-> (pg/from c "big_table") (pg/select "*") (pg/execute-async)))
@@ -180,8 +207,18 @@ access:
 (future-cancel fut)   ;; aborts the in-flight HTTP request
 ```
 
-Wire it to a core.async channel or any external signal — e.g.
+Wire it to a core.async channel or any external signal, for example:
 `(go (when (<! cancel-ch) (future-cancel fut)))`.
+
+On ClojureScript, `execute-async` returns a `js/Promise`. Use `.then`
+with the returned Promise:
+
+```clojure
+(-> (pg/from c "big_table")
+    (pg/select "*")
+    (pg/execute-async)
+    (.then (fn [result] (js/console.log result))))
+```
 
 ## Error handling
 
