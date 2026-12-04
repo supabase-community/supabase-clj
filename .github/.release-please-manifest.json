@@ -3,6 +3,6 @@
   "auth": "0.8.2",
   "storage": "0.8.0",
   "realtime": "1.7.0",
-  "postgrest": "1.6.1",
+  "postgrest": "1.7.0",
   "functions": "0.3.0"
 }
