@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.8.2](https://github.com/supabase-community/supabase-clj/compare/auth-v0.8.1...auth-v0.8.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* **auth:** silence clojurescript infer warnings ([df6137e](https://github.com/supabase-community/supabase-clj/commit/df6137e4ba61910c48972e4af7bfcb4905a5e8bb))
+
+
+### Documentation
+
+* refresh module guides and cookbook ([c0c93bc](https://github.com/supabase-community/supabase-clj/commit/c0c93bc3a573d90db2f5b82eb917c5c78ff26aa8))
+
 ## [0.8.1](https://github.com/supabase-community/supabase-clj/compare/auth-v0.8.0...auth-v0.8.1) (2026-11-05)
 
 

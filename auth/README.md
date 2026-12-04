@@ -8,7 +8,7 @@ Authentication and user management for the Supabase Clojure SDK. Wraps the [Auth
 ;; deps.edn
 {:deps
  {io.github.supabase-community/core {:mvn/version "0.8.1"}
-  io.github.supabase-community/auth {:mvn/version "0.8.1"}}} ;; x-release-please-version
+  io.github.supabase-community/auth {:mvn/version "0.8.2"}}} ;; x-release-please-version
 ```
 
 ## Quick Start
