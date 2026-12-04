@@ -8,7 +8,7 @@ Invoke Supabase Edge Functions over HTTP.
 ;; deps.edn
 {:deps
  {io.github.supabase-community/core {:mvn/version "0.8.1"}
-  io.github.supabase-community/functions {:mvn/version "0.2.1"}}} ;; x-release-please-version
+  io.github.supabase-community/functions {:mvn/version "0.3.0"}}} ;; x-release-please-version
 ```
 
 ## Quick Start
