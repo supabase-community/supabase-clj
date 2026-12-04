@@ -1,6 +1,6 @@
 {
   "core": "0.9.0",
-  "auth": "0.8.1",
+  "auth": "0.8.2",
   "storage": "0.7.1",
   "realtime": "1.7.0",
   "postgrest": "1.6.1",
