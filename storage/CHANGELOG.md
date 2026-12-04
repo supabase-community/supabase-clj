@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.8.0](https://github.com/supabase-community/supabase-clj/compare/storage-v0.7.1...storage-v0.8.0) (2026-12-04)
+
+
+### Features
+
+* **storage:** add CLJC foundation ([09de173](https://github.com/supabase-community/supabase-clj/commit/09de1731ad9e5d9fb1bec3e7ed29dce663640532))
+* **storage:** complete clojurescript support ([73913da](https://github.com/supabase-community/supabase-clj/commit/73913dae2a8df50b7def004bbc47f2087e79da2d))
+
+
+### Documentation
+
+* refresh module guides and cookbook ([c0c93bc](https://github.com/supabase-community/supabase-clj/commit/c0c93bc3a573d90db2f5b82eb917c5c78ff26aa8))
+
 ## [0.7.1](https://github.com/supabase-community/supabase-clj/compare/storage-v0.7.0...storage-v0.7.1) (2026-11-16)
 
 

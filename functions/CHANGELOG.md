@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.0](https://github.com/supabase-community/supabase-clj/compare/functions-v0.2.1...functions-v0.3.0) (2026-12-04)
+
+
+### Features
+
+* add request controls across http modules ([2231774](https://github.com/supabase-community/supabase-clj/commit/2231774c6f951d2cfe9dc7d0259b540bde18dc83))
+
+
+### Documentation
+
+* refresh module guides and cookbook ([c0c93bc](https://github.com/supabase-community/supabase-clj/commit/c0c93bc3a573d90db2f5b82eb917c5c78ff26aa8))
+
 ## [0.2.1](https://github.com/supabase-community/supabase-clj/compare/functions-v0.2.0...functions-v0.2.1) (2026-11-16)
 
 
