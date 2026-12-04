@@ -11,7 +11,7 @@ aggregations, RPC, EXPLAIN.
 ;; deps.edn
 {:deps
  {io.github.supabase-community/core {:mvn/version "0.8.1"}
-  io.github.supabase-community/postgrest {:mvn/version "1.6.1"}}} ;; x-release-please-version
+  io.github.supabase-community/postgrest {:mvn/version "1.7.0"}}} ;; x-release-please-version
 ```
 
 ## Quick Start
