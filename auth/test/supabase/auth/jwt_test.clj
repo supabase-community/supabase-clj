@@ -11,6 +11,9 @@
 (defn- b64url ^String [^bytes b]
   (.encodeToString (Base64/getUrlEncoder) b))
 
+(defn- b64url-str ^String [^String s]
+  (b64url (.getBytes s "UTF-8")))
+
 (defn- strip-sign ^bytes [^bytes b]
   (if (and (> (alength b) 1) (zero? (aget b 0)))
     (Arrays/copyOfRange b 1 (alength b))
@@ -85,3 +88,19 @@
 (deftest malformed-token-test
   (is (error/anomaly? (jwt/decode "only.two")))
   (is (error/anomaly? (jwt/verify-with-keys [] "a.b.c"))))
+
+(deftest malformed-jwt-json-test
+  (let [header (b64url-str "{\"alg\":\"HS256\",\"typ\":\"JWT\"}")
+        payload (b64url-str "{\"sub\":\"u1\"}")
+        signature (b64url-str "signature")
+        malformed-anomaly {:cognitect.anomalies/category :cognitect.anomalies/incorrect
+                           :cognitect.anomalies/message "Malformed JWT"
+                           :supabase/service :auth}
+        cases [["wrong segment count" "only.two"]
+               ["malformed header JSON" (str (b64url-str "not json") "." payload "." signature)]
+               ["malformed payload JSON" (str header "." (b64url-str "not json") "." signature)]
+               ["empty header segment" (str "." payload "." signature)]
+               ["empty payload segment" (str header ".." signature)]]]
+    (doseq [[description token] cases]
+      (testing description
+        (is (= malformed-anomaly (jwt/decode token)))))))

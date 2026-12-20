@@ -51,6 +51,12 @@
          (aset bytes i (.charCodeAt bin i)))
        (.decode (js/TextDecoder. "utf-8") bytes))))
 
+(defn- malformed-jwt
+  []
+  (error/anomaly :cognitect.anomalies/incorrect
+                 {:cognitect.anomalies/message "Malformed JWT"
+                  :supabase/service :auth}))
+
 (defn decode
   "Splits and decodes a JWT into `{:header :payload :signed-data :signature}`
   without verifying it. Returns an anomaly if the token is malformed.
@@ -69,11 +75,9 @@
                            :cljs (str h "." p))
            :signature #?(:clj (b64url->bytes s)
                          :cljs s)})
-        (catch #?(:clj Exception :cljs :default) e
-          (error/from-exception e :auth)))
-      (error/anomaly :cognitect.anomalies/incorrect
-                     {:cognitect.anomalies/message "Malformed JWT"
-                      :supabase/service :auth}))))
+        (catch #?(:clj Exception :cljs :default) _
+          (malformed-jwt)))
+      (malformed-jwt))))
 
 (defn asymmetric-alg? [alg] (contains? #{"RS256" "ES256"} alg))
 
