@@ -300,6 +300,18 @@
              (get-in (last-sent-frame rt) [:payload :config :postgres_changes_options]))
           "timeout falls back to the server-side default when unset"))))
 
+(deftest subscribe-postgres-changes-options-preserve-explicit-zero-timeout
+  (with-conn
+    (fn [conn rt]
+      ((:open rt))
+      (let [ch (rt/channel conn "r")]
+        (rt/on ch :postgres-changes
+               {:event :insert :schema "public" :table "u"} identity)
+        (rt/subscribe ch {:postgres-changes-options {:wait true :timeout 0}}))
+      (is (= {:wait true :timeout 0}
+             (get-in (last-sent-frame rt)
+                     [:payload :config :postgres_changes_options]))))))
+
 (deftest subscribe-without-postgres-changes-options-sends-none
   (with-conn
     (fn [conn rt]
@@ -432,6 +444,21 @@
         (is (= 1250 (:timeout @captured)))
         (is (empty? @(:sent rt)))
         (is (empty? (:push-buf (conn/channel-state conn "realtime:r"))))))))
+
+(deftest broadcast-http-fallback-preserves-explicit-zero-timeout
+  (with-http-conn {:http-fallback-opts {:timeout 0}}
+    (fn [conn _ captured]
+      (let [ch (rt/channel conn "r")]
+        (rt/broadcast ch "ping" {:n 1}))
+      (is (contains? @captured :timeout))
+      (is (= 0 (:timeout @captured))))))
+
+(deftest broadcast-http-fallback-omits-absent-timeout
+  (with-http-conn {:http-fallback? true}
+    (fn [conn _ captured]
+      (let [ch (rt/channel conn "r")]
+        (rt/broadcast ch "ping" {:n 1}))
+      (is (not (contains? @captured :timeout))))))
 
 (deftest broadcast-http-fallback-explicit-false-wins-over-options
   (with-http-conn {:http-fallback? false

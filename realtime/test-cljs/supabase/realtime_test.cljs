@@ -113,6 +113,18 @@
           (is (= "typing" (get-in frame [:payload :event])))
           (is (= {:user "alice"} (get-in frame [:payload :payload]))))))))
 
+(deftest subscribe-postgres-changes-options-preserve-explicit-zero-timeout-test
+  (with-conn
+    (fn [conn rt]
+      ((:open rt))
+      (let [ch (rt/channel conn "room:lobby")]
+        (rt/on ch :postgres-changes
+               {:event :insert :schema "public" :table "users"} identity)
+        (rt/subscribe ch {:postgres-changes-options {:wait true :timeout 0}}))
+      (is (= {:wait true :timeout 0}
+             (get-in (last-sent-frame rt)
+                     [:payload :config :postgres_changes_options]))))))
+
 (deftest broadcast-http-fallback-opts-test
   (async done
          (let [[captured http-transport]
@@ -134,6 +146,48 @@
                         (is (= :post (:method @captured)))
                         (is (= 1 @ws-calls))
                         (is (empty? @(:sent ws)))
+                        (rt/disconnect c)
+                        (done)))
+               (.catch (fn [e]
+                         (rt/disconnect c)
+                         (is false (str e))
+                         (done)))))))
+
+(deftest broadcast-http-fallback-preserves-explicit-zero-timeout-test
+  (async done
+         (let [[captured http-transport]
+               (promise-http-transport {:status 200 :body "{}" :headers {}})
+               ws (recording-transport)
+               c (rt/connect test-client {:transport-factory (:factory ws)
+                                          :heartbeat-ms 60000
+                                          :http-fallback-opts {:timeout 0
+                                                               :transport http-transport}})
+               ch (rt/channel c "room:lobby")]
+           (-> (rt/broadcast ch "typing" {:user "alice"})
+               (.then (fn [result]
+                        (is (= ch result))
+                        (is (contains? @captured :timeout))
+                        (is (= 0 (:timeout @captured)))
+                        (rt/disconnect c)
+                        (done)))
+               (.catch (fn [e]
+                         (rt/disconnect c)
+                         (is false (str e))
+                         (done)))))))
+
+(deftest broadcast-http-fallback-omits-absent-timeout-test
+  (async done
+         (let [[captured http-transport]
+               (promise-http-transport {:status 200 :body "{}" :headers {}})
+               ws (recording-transport)
+               c (rt/connect test-client {:transport-factory (:factory ws)
+                                          :heartbeat-ms 60000
+                                          :http-fallback-opts {:transport http-transport}})
+               ch (rt/channel c "room:lobby")]
+           (-> (rt/broadcast ch "typing" {:user "alice"})
+               (.then (fn [result]
+                        (is (= ch result))
+                        (is (not (contains? @captured :timeout)))
                         (rt/disconnect c)
                         (done)))
                (.catch (fn [e]
