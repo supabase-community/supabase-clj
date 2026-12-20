@@ -72,8 +72,11 @@ Errors are represented as [cognitect/anomalies](https://github.com/cognitect-lab
 Run from the repo root — root `deps.edn` and `tests.edn` aggregate every module:
 
 ```bash
-# Run all tests across modules (Kaocha)
+# Run all unit tests across modules (Kaocha; no Docker required)
 clojure -M:test
+
+# Run the live PostgreSQL + PostgREST integration tests (Docker required)
+clojure -M:integration
 
 # Check formatting (cljfmt)
 clojure -M:fmt check core/src core/test auth/src auth/test
@@ -81,6 +84,12 @@ clojure -M:fmt check core/src core/test auth/src auth/test
 # Fix formatting
 clojure -M:fmt fix core/src core/test auth/src auth/test
 ```
+
+`clojure -M:test` is the default JVM suite and needs no Docker. The opt-in
+`clojure -M:integration` suite uses Testcontainers to start PostgreSQL and
+PostgREST (13+) containers, so it requires a running Docker daemon but no
+hosted Supabase project or credentials. Run it from the repo root exactly as
+shown; CI runs it in a dedicated Docker-capable job.
 
 Each module also has its own `:test` alias, so `cd core && clojure -M:test` works for module-scoped runs.
 

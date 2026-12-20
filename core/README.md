@@ -100,6 +100,26 @@ Composable HTTP request builder and executor.
 ;; ClojureScript: (http/execute-async req) returns a js/Promise; do not deref or block.
 ```
 
+#### Request bodies
+
+`http/with-body` JSON-encodes maps and sequential collections (vectors and
+lists) and sets `content-type: application/json`. Nested maps and keyword
+values are encoded normally, and empty collections become `[]`. This fixes
+[#79](https://github.com/supabase-community/supabase-clj/issues/79), where
+collection bodies reached PostgREST unencoded.
+
+```clojure
+(-> (http/request client)
+    (http/with-body [{:email "a@b.com"} {:email "c@d.com"}]))
+;; => :body "[{\"email\":\"a@b.com\"},{\"email\":\"c@d.com\"}]"
+;;    :headers {"content-type" "application/json"}
+```
+
+Raw strings, binary payloads, files, and streams pass through unchanged
+(files and streams are JVM-only), and `with-body` leaves their
+`content-type` untouched, so callers set the appropriate type. Passing `nil`
+clears the body without changing headers.
+
 ### `supabase.core.transport`
 
 Transport protocol and default implementations. Hato on the JVM (with

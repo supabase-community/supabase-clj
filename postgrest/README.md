@@ -127,6 +127,40 @@ The same controls are available as exported thread-first helpers:
 (pg/returning req [:id :name])            ;; for INSERT/UPDATE/etc.
 ```
 
+## Affected-row limits
+
+`pg/max-affected` adds the PostgREST `handling=strict` and
+`max-affected=<rows>` preferences, so a mutation that would affect more rows
+than the limit fails instead of partially applying. It is intended for
+UPDATE/DELETE and RPC functions returning a SETOF. **PostgREST 13+ is
+required.**
+
+The public modifier is thread-first:
+
+```clojure
+(-> (pg/from c "messages")
+    (pg/eq "channel" "general")
+    (pg/update {:body "edited"})
+    (pg/max-affected 10)
+    (pg/execute))
+;; Prefer: return=representation, count=exact, handling=strict, max-affected=10
+```
+
+It replaces any earlier `handling` or `max-affected` preference, including
+values supplied through client headers, while keeping the other preferences
+(`count`, `return`, `tx`, etc.). Calling it again replaces the previous
+limit rather than appending a second value:
+
+```clojure
+(-> (pg/from c "messages")
+    (pg/eq "archived" true)
+    (pg/delete)
+    (pg/max-affected 100)
+    (pg/max-affected 10)
+    (pg/execute))
+;; Prefer: ..., handling=strict, max-affected=10
+```
+
 ## Resource embedding (joins)
 
 Embed related tables inside a `select` with `pg/embed`. Add `:inner` to drop
