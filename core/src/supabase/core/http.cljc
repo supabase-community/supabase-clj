@@ -14,7 +14,8 @@
     - `:url`           — fully resolved URL string
     - `:headers`       — map of header name to value
     - `:query`         — map of query parameter name to value
-    - `:body`          — request body (map, string, bytes, File, InputStream, or nil)
+    - `:body`          — request body (map, sequential collection, string, bytes,
+                         File, InputStream, or nil)
     - `:multipart`     — vector of multipart parts (mutually exclusive with `:body`)
     - `:response-as`   — `:string` (default), `:byte-array`, `:stream`, `:reader`
                          (`:stream` and `:reader` are JVM-only)
@@ -133,7 +134,8 @@
 
   Behaviour:
 
-    - Map → JSON-encoded and `content-type: application/json` is set.
+    - Map or sequential collection (vector/list) → JSON-encoded and
+      `content-type: application/json` is set.
     - String → passed through as-is.
     - `byte[]` / `File` / `InputStream` (JVM) → passed through as-is. Caller is
       responsible for setting `content-type`.
@@ -143,7 +145,7 @@
     (nil? body)
     (assoc req :body nil)
 
-    (map? body)
+    (or (map? body) (sequential? body))
     (-> req
         (assoc :body (json/write-string body))
         (update :headers assoc "content-type" "application/json"))

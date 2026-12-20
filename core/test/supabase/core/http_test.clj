@@ -6,7 +6,7 @@
             [supabase.core.error :as error]
             [supabase.core.http :as http]
             [supabase.core.transport :as transport])
-  (:import (java.io ByteArrayInputStream)
+  (:import (java.io ByteArrayInputStream File)
            (java.util.concurrent CompletableFuture)))
 
 (def base-url "https://abc123.supabase.co")
@@ -149,6 +149,46 @@
                   (http/with-body {:foo "bar"}))]
       (is (= "application/json" (get-in req [:headers "content-type"])))))
 
+  (testing "encodes vector bodies as JSON arrays"
+    (let [req (-> (http/request test-client)
+                  (http/with-body [{:id 1} {:id 2}]))
+          parsed (json/read-value (:body req))]
+      (is (vector? parsed))
+      (is (= [1 2] (mapv #(get % "id") parsed)))
+      (is (= "application/json" (get-in req [:headers "content-type"])))))
+
+  (testing "encodes list bodies as JSON arrays"
+    (let [req (-> (http/request test-client)
+                  (http/with-body '({:id 1} {:id 2})))
+          parsed (json/read-value (:body req))]
+      (is (vector? parsed))
+      (is (= [1 2] (mapv #(get % "id") parsed)))
+      (is (= "application/json" (get-in req [:headers "content-type"])))))
+
+  (testing "encodes empty sequential collection bodies"
+    (doseq [body [[] '()]]
+      (let [req (-> (http/request test-client)
+                    (http/with-body body))]
+        (is (= [] (json/read-value (:body req))))
+        (is (= "application/json" (get-in req [:headers "content-type"]))))))
+
+  (testing "encodes nested keyword/value collection data"
+    (let [req (-> (http/request test-client)
+                  (http/with-body [{:status :active
+                                    :tags [:one :two]
+                                    :nested {:kind :collection}}]))
+          parsed (json/read-value (:body req))]
+      (is (= "active" (get-in parsed [0 "status"])))
+      (is (= ["one" "two"] (get-in parsed [0 "tags"])))
+      (is (= "collection" (get-in parsed [0 "nested" "kind"])))))
+
+  (testing "overrides an existing content-type for JSON bodies"
+    (doseq [body [{:foo "bar"} [{:foo "bar"}]]]
+      (let [req (-> (http/request test-client)
+                    (http/with-headers {"content-type" "text/plain"})
+                    (http/with-body body))]
+        (is (= "application/json" (get-in req [:headers "content-type"]))))))
+
   (testing "passes string body through as-is"
     (let [req (-> (http/request test-client)
                   (http/with-body "raw body"))]
@@ -160,10 +200,42 @@
       ;; should not override existing content-type, but also not auto-set
       (is (not= "application/json" (get-in req [:headers "content-type"])))))
 
-  (testing "passes nil body through"
+  (testing "preserves an existing content-type for string bodies"
     (let [req (-> (http/request test-client)
+                  (http/with-headers {"content-type" "text/plain"})
+                  (http/with-body "raw body"))]
+      (is (= "text/plain" (get-in req [:headers "content-type"])))))
+
+  (testing "passes binary bodies through and preserves content-type"
+    (let [payload (byte-array [1 2 3])
+          req (-> (http/request test-client)
+                  (http/with-headers {"content-type" "application/octet-stream"})
+                  (http/with-body payload))]
+      (is (identical? payload (:body req)))
+      (is (= "application/octet-stream" (get-in req [:headers "content-type"])))))
+
+  (testing "passes File bodies through and preserves content-type"
+    (let [file (File. "payload.bin")
+          req (-> (http/request test-client)
+                  (http/with-headers {"content-type" "application/octet-stream"})
+                  (http/with-body file))]
+      (is (identical? file (:body req)))
+      (is (= "application/octet-stream" (get-in req [:headers "content-type"])))))
+
+  (testing "passes InputStream bodies through and preserves content-type"
+    (let [stream (ByteArrayInputStream. (.getBytes "raw"))
+          req (-> (http/request test-client)
+                  (http/with-headers {"content-type" "application/octet-stream"})
+                  (http/with-body stream))]
+      (is (identical? stream (:body req)))
+      (is (= "application/octet-stream" (get-in req [:headers "content-type"])))))
+
+  (testing "clears nil body and leaves headers unchanged"
+    (let [req (-> (http/request test-client)
+                  (http/with-headers {"content-type" "text/plain"})
                   (http/with-body nil))]
-      (is (nil? (:body req))))))
+      (is (nil? (:body req)))
+      (is (= "text/plain" (get-in req [:headers "content-type"]))))))
 
 ;; ---------------------------------------------------------------------------
 ;; with-headers

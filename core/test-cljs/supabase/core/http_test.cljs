@@ -2,6 +2,7 @@
   (:require [cljs.test :refer [deftest is testing async]]
             [supabase.core.client :as client]
             [supabase.core.http :as http]
+            [supabase.core.json :as json]
             [supabase.core.transport :as transport]))
 
 (defn- fake-transport
@@ -30,11 +31,61 @@
                   (http/with-body {:a 1}))]
       (is (= "{\"a\":1}" (:body req)))
       (is (= "application/json" (get-in req [:headers "content-type"])))))
-  (testing "with-service-url resolves service and URL"
+  (testing "with-body JSON-encodes vector bodies"
     (let [req (-> (http/request (test-client))
-                  (http/with-service-url :auth-url "/signup"))]
-      (is (= "https://abc.supabase.co/auth/v1/signup" (:url req)))
-      (is (= :auth (:service req))))))
+                  (http/with-body [{:id 1} {:id 2}]))]
+      (is (= [{:id 1} {:id 2}] (json/read-string (:body req))))
+      (is (= "application/json" (get-in req [:headers "content-type"])))))
+  (testing "with-body JSON-encodes list bodies"
+    (let [req (-> (http/request (test-client))
+                  (http/with-body '({:id 1} {:id 2})))]
+      (is (= [{:id 1} {:id 2}] (json/read-string (:body req))))
+      (is (= "application/json" (get-in req [:headers "content-type"])))))
+  (testing "with-body JSON-encodes empty sequential collections"
+    (doseq [body [[] '()]]
+      (let [req (-> (http/request (test-client))
+                    (http/with-body body))]
+        (is (= [] (json/read-string (:body req))))
+        (is (= "application/json" (get-in req [:headers "content-type"]))))))
+  (testing "with-body JSON-encodes nested keyword/value data"
+    (let [req (-> (http/request (test-client))
+                  (http/with-body [{:status :active
+                                    :tags [:one :two]
+                                    :nested {:kind :collection}}]))]
+      (is (= [{:status "active"
+               :tags ["one" "two"]
+               :nested {:kind "collection"}}]
+             (json/read-string (:body req))))))
+  (testing "with-body overrides an existing content-type for JSON bodies"
+    (doseq [body [{:foo "bar"} [{:foo "bar"}]]]
+      (let [req (-> (http/request (test-client))
+                    (http/with-headers {"content-type" "text/plain"})
+                    (http/with-body body))]
+        (is (= "application/json" (get-in req [:headers "content-type"])))))
+    (testing "with-body passes string bodies through and preserves content-type"
+      (let [req (-> (http/request (test-client))
+                    (http/with-headers {"content-type" "text/plain"})
+                    (http/with-body "raw body"))]
+        (is (= "raw body" (:body req)))
+        (is (= "text/plain" (get-in req [:headers "content-type"])))))
+    (testing "with-body passes binary bodies through and preserves content-type"
+      (let [payload (js/Uint8Array. #js [1 2 3])
+            req (-> (http/request (test-client))
+                    (http/with-headers {"content-type" "application/octet-stream"})
+                    (http/with-body payload))]
+        (is (identical? payload (:body req)))
+        (is (= "application/octet-stream" (get-in req [:headers "content-type"])))))
+    (testing "with-body clears nil bodies and leaves headers unchanged"
+      (let [req (-> (http/request (test-client))
+                    (http/with-headers {"content-type" "text/plain"})
+                    (http/with-body nil))]
+        (is (nil? (:body req)))
+        (is (= "text/plain" (get-in req [:headers "content-type"])))))
+    (testing "with-service-url resolves service and URL"
+      (let [req (-> (http/request (test-client))
+                    (http/with-service-url :auth-url "/signup"))]
+        (is (= "https://abc.supabase.co/auth/v1/signup" (:url req)))
+        (is (= :auth (:service req)))))))
 
 (deftest execute-async-success-test
   (async done
