@@ -127,6 +127,67 @@
        (map encode-uri-component)
        (str/join "/")))
 
+(defn- url-boundary-anomaly
+  []
+  (error/anomaly :cognitect.anomalies/incorrect
+                 {:cognitect.anomalies/message
+                  "Object path escapes the intended bucket endpoint"
+                  :supabase/service :storage}))
+
+(defn- endpoint-prefix
+  [pathname]
+  (cond-> pathname
+    (not (str/ends-with? pathname "/")) (str "/")))
+
+(defn- validate-storage-url
+  "Validates a fully assembled URL against a trusted endpoint directory,
+  returning the normalized href or a Storage anomaly."
+  [input expected]
+  (let [url (platform/url-parts input)
+        endpoint (platform/url-parts expected)]
+    (if (and url
+             endpoint
+             (= (:origin url) (:origin endpoint))
+             (str/starts-with? (:pathname url)
+                               (endpoint-prefix (:pathname endpoint))))
+      (:href url)
+      (url-boundary-anomaly))))
+
+(defn- bucket-boundary-url
+  "Keeps nested bucket arguments within the route's first bucket segment.
+  Nested bucket names are existing shorthand for object folders, so a path
+  may normalize into the bucket named by that first segment."
+  [route-url bucket-url]
+  (let [route (platform/url-parts route-url)
+        bucket (platform/url-parts bucket-url)]
+    (if (and route
+             bucket
+             (str/starts-with? (:pathname bucket) (:pathname route)))
+      (let [rest (subs (:pathname bucket) (count (:pathname route)))
+            segment (first (str/split rest #"/" -1))]
+        (if (seq segment)
+          (str (:origin bucket) (:pathname route) segment "/")
+          bucket-url))
+      bucket-url)))
+
+(defn- with-object-url
+  "Builds the object request URL exactly as the operation expects, then
+  validates it against both the route and the actual bucket boundary.
+  Returns the request with its normalized URL, or a Storage anomaly."
+  [req route bucket path]
+  (let [request (http/with-service-url req :storage-url path)
+        base (get-in request [:client :storage-url])
+        route-url (str base "/" route "/")
+        bucket-url (str base "/" route "/" bucket "/")
+        request-href (validate-storage-url (:url request) route-url)]
+    (if (error/anomaly? request-href)
+      request-href
+      (let [href (validate-storage-url request-href
+                                       (bucket-boundary-url route-url bucket-url))]
+        (if (error/anomaly? href)
+          href
+          (assoc request :url href))))))
+
 (defn- kw->str [v]
   (if (keyword? v) (name v) (str v)))
 
@@ -552,14 +613,20 @@
    (or (ensure-storage s)
        (ensure-valid specs/PurgeCacheOpts opts)
        (let [{:keys [client bucket-id]} s
-             full-path (str bucket-id "/" (clean-path path))]
-         (-> (http/request client)
-             (http/with-method :delete)
-             (http/with-service-url :storage-url
-               (append-query (str "/cdn/" (encode-storage-path full-path))
-                             (purge-cache-query opts)))
-             (with-storage-errors)
-             (exec))))))
+             full-path (str bucket-id "/" (clean-path path))
+             request-path (append-query
+                           (str "/cdn/" (encode-storage-path full-path))
+                           (purge-cache-query opts))
+             request (with-object-url (http/request client)
+                       "cdn"
+                       (encode-storage-path bucket-id)
+                       request-path)]
+         (if (error/anomaly? request)
+           (resolve-when request)
+           (-> request
+               (http/with-method :delete)
+               (with-storage-errors)
+               (exec)))))))
 
 (defn move
   "Moves an object within or across buckets.
@@ -618,35 +685,44 @@
   ([s path opts]
    (or (ensure-storage s)
        (ensure-valid specs/InfoOpts opts)
-       (let [{:keys [client bucket-id]} s]
-         (-> (http/request client)
-             (http/with-method :get)
-             (http/with-service-url :storage-url
-               (append-query
-                (str "/object/info/authenticated/"
-                     bucket-id "/" (clean-path path))
-                (version-id->query (:version-id opts))))
-             (with-storage-errors)
-             (exec))))))
+       (let [{:keys [client bucket-id]} s
+             request-path (append-query
+                           (str "/object/info/authenticated/"
+                                bucket-id "/" (clean-path path))
+                           (version-id->query (:version-id opts)))
+             request (with-object-url (http/request client)
+                       "object/info/authenticated"
+                       bucket-id
+                       request-path)]
+         (if (error/anomaly? request)
+           (resolve-when request)
+           (-> request
+               (http/with-method :get)
+               (with-storage-errors)
+               (exec)))))))
 
 (defn exists?
-  "Returns true if the object exists, false otherwise. Errors other than
-  not-found are still surfaced as false — call `info` if you need detail."
+  "Returns true if the object exists, false otherwise. URL boundary
+  validation errors are surfaced; other HTTP errors are still reported as
+  false — call `info` if you need detail."
   [s path]
   (if (ensure-storage s)
     (resolve-when false)
     (let [{:keys [client bucket-id]} s
-          result (-> (http/request client)
-                     (http/with-method :head)
-                     (http/with-service-url :storage-url
-                       (str "/object/" bucket-id "/" (clean-path path)))
-                     (with-storage-errors)
-                     (exec))]
-      (map-result (fn [resp]
-                    (and (map? resp)
-                         (integer? (:status resp))
-                         (< (:status resp) 400)))
-                  result))))
+          request (with-object-url (http/request client)
+                    "object"
+                    bucket-id
+                    (str "/object/" bucket-id "/" (clean-path path)))]
+      (if (error/anomaly? request)
+        (resolve-when request)
+        (map-result (fn [resp]
+                      (and (map? resp)
+                           (integer? (:status resp))
+                           (< (:status resp) 400)))
+                    (-> request
+                        (http/with-method :head)
+                        (with-storage-errors)
+                        (exec)))))))
 
 (defn- append-download [url download]
   (if download
@@ -711,22 +787,26 @@
             transform (:transform opts)
             body (cond-> {:expiresIn (:expires-in opts)}
                    (seq transform) (assoc :transform (transform->body transform))
-                   (:version-id opts) (assoc :versionId (:version-id opts)))]
-        (map-result
-         (fn [resp]
-           (if (ok-response? resp)
-             (let [signed (get-in resp [:body :signedURL])
-                   full (append-download (str (:storage-url client) signed)
-                                         (:download opts))]
-               (assoc resp :body (assoc (:body resp) :signedURL full)))
-             resp))
-         (-> (http/request client)
-             (http/with-method :post)
-             (http/with-service-url :storage-url
-               (str "/object/sign/" bucket-id "/" cleaned))
-             (with-storage-errors)
-             (http/with-body body)
-             (exec))))))
+                   (:version-id opts) (assoc :versionId (:version-id opts)))
+            request (with-object-url (http/request client)
+                      "object/sign"
+                      bucket-id
+                      (str "/object/sign/" bucket-id "/" cleaned))]
+        (if (error/anomaly? request)
+          (resolve-when request)
+          (map-result
+           (fn [resp]
+             (if (ok-response? resp)
+               (let [signed (get-in resp [:body :signedURL])
+                     full (append-download (str (:storage-url client) signed)
+                                           (:download opts))]
+                 (assoc resp :body (assoc (:body resp) :signedURL full)))
+               resp))
+           (-> request
+               (http/with-method :post)
+               (with-storage-errors)
+               (http/with-body body)
+               (exec)))))))
 
 (defn create-signed-urls
   "Creates signed URLs for multiple `paths`.
@@ -797,15 +877,19 @@
        (ensure-valid specs/UploadBody body)
        (ensure-valid specs/FileOptions opts)
        (let [{:keys [client bucket-id]} s
-             cleaned (clean-path path)]
-         (-> (http/request client)
-             (http/with-method :post)
-             (http/with-service-url :storage-url
-               (str "/object/" bucket-id "/" cleaned))
-             (with-storage-errors)
-             (http/with-headers (upload-headers opts))
-             (http/with-body body)
-             (exec))))))
+             cleaned (clean-path path)
+             request (with-object-url (http/request client)
+                       "object"
+                       bucket-id
+                       (str "/object/" bucket-id "/" cleaned))]
+         (if (error/anomaly? request)
+           (resolve-when request)
+           (-> request
+               (http/with-method :post)
+               (with-storage-errors)
+               (http/with-headers (upload-headers opts))
+               (http/with-body body)
+               (exec)))))))
 
 (defn update
   "Replaces the object at `path` with `body` via PUT. Unlike `upload`,
@@ -816,15 +900,19 @@
        (ensure-valid specs/UploadBody body)
        (ensure-valid specs/FileOptions opts)
        (let [{:keys [client bucket-id]} s
-             cleaned (clean-path path)]
-         (-> (http/request client)
-             (http/with-method :put)
-             (http/with-service-url :storage-url
-               (str "/object/" bucket-id "/" cleaned))
-             (with-storage-errors)
-             (http/with-headers (upload-headers opts))
-             (http/with-body body)
-             (exec))))))
+             cleaned (clean-path path)
+             request (with-object-url (http/request client)
+                       "object"
+                       bucket-id
+                       (str "/object/" bucket-id "/" cleaned))]
+         (if (error/anomaly? request)
+           (resolve-when request)
+           (-> request
+               (http/with-method :put)
+               (with-storage-errors)
+               (http/with-headers (upload-headers opts))
+               (http/with-body body)
+               (exec)))))))
 
 (defn create-signed-upload-url
   "Creates a signed URL that lets a client upload to `path` without
@@ -844,24 +932,27 @@
        (let [{:keys [client bucket-id]} s
              cleaned (clean-path path)
              upsert (boolean (:upsert opts))
-             result (-> (http/request client)
-                        (http/with-method :post)
-                        (http/with-service-url :storage-url
-                          (str "/object/upload/sign/" bucket-id "/" cleaned))
-                        (with-storage-errors)
-                        (http/with-headers {"x-upsert" (str upsert)})
-                        (exec))]
-         (map-result
-          (fn [resp]
-            (if (ok-response? resp)
-              (let [relative (get-in resp [:body :url])
-                    full (str (:storage-url client) relative)
-                    token (second (re-find #"[?&]token=([^&]+)" (or relative "")))]
-                (assoc resp :body {:signed-url full
-                                   :token token
-                                   :path cleaned}))
-              resp))
-          result)))))
+             request (with-object-url (http/request client)
+                       "object/upload/sign"
+                       bucket-id
+                       (str "/object/upload/sign/" bucket-id "/" cleaned))]
+         (if (error/anomaly? request)
+           (resolve-when request)
+           (map-result
+            (fn [resp]
+              (if (ok-response? resp)
+                (let [relative (get-in resp [:body :url])
+                      full (str (:storage-url client) relative)
+                      token (second (re-find #"[?&]token=([^&]+)" (or relative "")))]
+                  (assoc resp :body {:signed-url full
+                                     :token token
+                                     :path cleaned}))
+                resp))
+            (-> request
+                (http/with-method :post)
+                (with-storage-errors)
+                (http/with-headers {"x-upsert" (str upsert)})
+                (exec))))))))
 
 (defn upload-to-signed-url
   "Uploads `body` to a previously created signed upload URL using its
@@ -872,16 +963,20 @@
        (ensure-valid specs/UploadBody body)
        (ensure-valid specs/FileOptions opts)
        (let [{:keys [client bucket-id]} s
-             cleaned (clean-path path)]
-         (-> (http/request client)
-             (http/with-method :put)
-             (http/with-service-url :storage-url
-               (str "/object/upload/sign/" bucket-id "/" cleaned))
-             (with-storage-errors)
-             (http/with-query {"token" token})
-             (http/with-headers (upload-headers opts))
-             (http/with-body body)
-             (exec))))))
+             cleaned (clean-path path)
+             request (with-object-url (http/request client)
+                       "object/upload/sign"
+                       bucket-id
+                       (str "/object/upload/sign/" bucket-id "/" cleaned))]
+         (if (error/anomaly? request)
+           (resolve-when request)
+           (-> request
+               (http/with-method :put)
+               (with-storage-errors)
+               (http/with-query {"token" token})
+               (http/with-headers (upload-headers opts))
+               (http/with-body body)
+               (exec)))))))
 
 (defn- download-path
   "Builds the object download path, switching to the image render
@@ -922,6 +1017,9 @@
        (let [{:keys [client bucket-id]} s
              cleaned (clean-path path)
              transform (:transform opts)
+             route (if (seq transform)
+                     "render/image/authenticated"
+                     "object/authenticated")
              as (or (:response-as opts) :byte-array)
              [rstart rend] (:range opts)
              range-header (when (:range opts)
@@ -930,13 +1028,20 @@
                          (cache-nonce->query (:cache-nonce opts))
                          (version-id->query (:version-id opts))]
                         (filter some?)
-                        (str/join "&"))]
-         (cond-> (http/request client)
-           true (http/with-method :get)
-           true (http/with-service-url :storage-url
-                  (append-query (download-path bucket-id cleaned transform) query))
-           true (with-storage-errors)
-           true (http/with-response-as as)
-           range-header (http/with-headers range-header)
-           (:headers opts) (http/with-headers (:headers opts))
-           true (exec))))))
+                        (str/join "&"))
+             request-path (append-query
+                           (download-path bucket-id cleaned transform)
+                           query)
+             request (with-object-url (http/request client)
+                       route
+                       bucket-id
+                       request-path)]
+         (if (error/anomaly? request)
+           (resolve-when request)
+           (cond-> request
+             true (http/with-method :get)
+             true (with-storage-errors)
+             true (http/with-response-as as)
+             range-header (http/with-headers range-header)
+             (:headers opts) (http/with-headers (:headers opts))
+             true (exec)))))))

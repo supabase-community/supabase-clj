@@ -52,6 +52,15 @@
                 (is false (str "promise rejected: " e))
                 (done)))))
 
+(defn- object-url-boundary-anomaly?
+  [result]
+  (and (error/anomaly? result)
+       (= :cognitect.anomalies/incorrect
+          (:cognitect.anomalies/category result))
+       (= "Object path escapes the intended bucket endpoint"
+          (:cognitect.anomalies/message result))
+       (= :storage (:supabase/service result))))
+
 (deftest bucket-request-shapes-test
   (async done
          (let [requests (atom [])
@@ -439,6 +448,277 @@
                 (is (error/anomaly? response))
                 (is (= :storage (:supabase/service response))))
               (is (zero? @calls)))))))
+
+(def ^:private out-of-bucket-paths
+  ["../other/file"
+   "../uploads-other/file"
+   "../../../../rest/v1/rpc/example"
+   "%2e%2e/%2e%2e/%2e%2e/%2e%2e/rest/v1/rpc/example"
+   "%2E%2e/other/file"
+   ".%2e/other/file"
+   "%2e./other/file"
+   "..\\other\\file"
+   ".\t./other/file"
+   ".\n./other/file"
+   ".\r./other/file"
+   "folder/../../other/file"
+   ".."
+   "../uploads"])
+
+(def ^:private out-of-route-buckets
+  [".."
+   "%2e%2e"
+   ".%2e"
+   "%2e."
+   "../../../rest/v1/rpc"
+   "../object-other/uploads"])
+
+(defn- object-url-invocations
+  [s]
+  [["upload" (fn [path] (storage/upload s path "body"))]
+   ["update" (fn [path] (storage/update s path "body"))]
+   ["signed upload"
+    (fn [path] (storage/upload-to-signed-url s path "token" "body"))]
+   ["sign upload" (fn [path] (storage/create-signed-upload-url s path))]
+   ["sign download"
+    (fn [path] (storage/create-signed-url s path {:expires-in 60}))]
+   ["download" (fn [path] (storage/download s path))]
+   ["transformed download"
+    (fn [path] (storage/download s path {:transform {:width 100}}))]
+   ["info" (fn [path] (storage/info s path))]
+   ["exists" (fn [path] (storage/exists? s path))]])
+
+(def ^:private nested-object-inputs
+  [["uploads/images" "photo.jpg"
+    "/object/uploads/images/photo.jpg"]
+   ["uploads/./images" "../photo.jpg"
+    "/object/uploads/photo.jpg"]
+   ["uploads/images/.." "photo.jpg"
+    "/object/uploads/photo.jpg"]
+   ["uploads/images" "../photo.jpg"
+    "/object/uploads/photo.jpg"]
+   ["uploads/images/deep" "../../photo.jpg"
+    "/object/uploads/photo.jpg"]
+   ["uploads//images" "../photo.jpg"
+    "/object/uploads//photo.jpg"]
+   ["uploads/../avatars" "photo.jpg"
+    "/object/avatars/photo.jpg"]
+   ["uploads/%2e%2e/avatars" "photo.jpg"
+    "/object/avatars/photo.jpg"]
+   ["uploads\\images" "photo.jpg"
+    "/object/uploads/images/photo.jpg"]
+   ["" "uploads/photo.jpg"
+    "/object//uploads/photo.jpg"]
+   ["." "uploads/photo.jpg"
+    "/object/uploads/photo.jpg"]
+   ["%2e" "uploads/photo.jpg"
+    "/object/uploads/photo.jpg"]
+   ["uploads/.." "uploads/photo.jpg"
+    "/object/uploads/photo.jpg"]
+   ["uploads/?query=1" "photo.jpg"
+    "/object/uploads/?query=1/photo.jpg"]
+   ["uploads/#fragment" "photo.jpg"
+    "/object/uploads/#fragment/photo.jpg"]
+   ["uploads" "folder/photo.jpg"
+    "/object/uploads/folder/photo.jpg"]
+   ["my%20bucket" "folder/photo.jpg"
+    "/object/my%20bucket/folder/photo.jpg"]
+   ["my%2Fbucket" "folder/a%2Fb.jpg"
+    "/object/my%2Fbucket/folder/a%2Fb.jpg"]
+   ["my%2fbucket" "folder/a%2fb.jpg"
+    "/object/my%2fbucket/folder/a%2fb.jpg"]
+   ["my%5Cbucket" "folder/a%5Cb.jpg"
+    "/object/my%5Cbucket/folder/a%5Cb.jpg"]
+   ["my%5cbucket" "folder/a%5cb.jpg"
+    "/object/my%5cbucket/folder/a%5cb.jpg"]
+   ["uploads%2Fimages" "photo.jpg"
+    "/object/uploads%2Fimages/photo.jpg"]
+   ["uploads%5Cimages" "photo.jpg"
+    "/object/uploads%5Cimages/photo.jpg"]
+   ["my%2520bucket" "folder/photo.jpg"
+    "/object/my%2520bucket/folder/photo.jpg"]
+   ["日本語" "folder/photo.jpg"
+    "/object/%E6%97%A5%E6%9C%AC%E8%AA%9E/folder/photo.jpg"]
+   [".hidden" "folder/photo.jpg"
+    "/object/.hidden/folder/photo.jpg"]
+   ["a..b" "folder/photo.jpg"
+    "/object/a..b/folder/photo.jpg"]
+   ["my bucket" "space name/日本語.jpg"
+    "/object/my%20bucket/space%20name/%E6%97%A5%E6%9C%AC%E8%AA%9E.jpg"]
+   ["uploads" "folder/../photo.jpg"
+    "/object/uploads/photo.jpg"]
+   ["uploads" "folder/%2e%2e/photo.jpg"
+    "/object/uploads/photo.jpg"]
+   ["uploads" "/folder//photo.jpg"
+    "/object/uploads/folder/photo.jpg"]
+   ["uploads" "folder/a%20b.jpg"
+    "/object/uploads/folder/a%20b.jpg"]
+   ["uploads" "folder/file "
+    "/object/uploads/folder/file"]
+   ["uploads" "folder/a%252Fb.jpg"
+    "/object/uploads/folder/a%252Fb.jpg"]
+   ["uploads" "folder%2F..%2Fphoto.jpg"
+    "/object/uploads/folder%2F..%2Fphoto.jpg"]
+   ["uploads" "folder%2f..%2fphoto.jpg"
+    "/object/uploads/folder%2f..%2fphoto.jpg"]
+   ["uploads" "folder%5C..%5Cphoto.jpg"
+    "/object/uploads/folder%5C..%5Cphoto.jpg"]
+   ["uploads" "folder%5c..%5cphoto.jpg"
+    "/object/uploads/folder%5c..%5cphoto.jpg"]
+   ["uploads" "name%2e%2e/file"
+    "/object/uploads/name%2e%2e/file"]
+   ["uploads" "name%2E%2e/file"
+    "/object/uploads/name%2E%2e/file"]
+   ["uploads" "folder/name?download=1"
+    "/object/uploads/folder/name?download=1"]
+   ["uploads" "folder/name#fragment"
+    "/object/uploads/folder/name#fragment"]])
+
+(deftest object-url-boundary-rejections-test
+  (async done
+         (let [requests (atom [])
+               t (fake-transport
+                  (fn [request]
+                    (swap! requests conj request)
+                    (json-response "{}")))
+               s (storage/from (test-client {:transport t}) "avatars")
+               cases (for [[operation invoke] (object-url-invocations s)
+                           path out-of-bucket-paths]
+                       [operation path (invoke path)])
+               results (mapv #(nth % 2) cases)]
+           (assert-async
+            done (all-promises results)
+            (fn [responses]
+              (doseq [[index response] (map-indexed vector
+                                                    (array-seq responses))]
+                (let [[operation path] (nth cases index)]
+                  (is (object-url-boundary-anomaly? response)
+                      (str operation " rejects " path))))
+              (is (empty? @requests) "rejected paths did not send a request"))))))
+
+(deftest object-url-boundary-bucket-rejections-test
+  (async done
+         (let [requests (atom [])
+               t (fake-transport
+                  (fn [request]
+                    (swap! requests conj request)
+                    (json-response "{}")))
+               c (test-client {:transport t})
+               cases (for [bucket out-of-route-buckets
+                           [operation invoke] (object-url-invocations
+                                               (storage/from c bucket))]
+                       [bucket operation (invoke "file")])
+               results (mapv #(nth % 2) cases)]
+           (assert-async
+            done (all-promises results)
+            (fn [responses]
+              (doseq [[index response] (map-indexed vector
+                                                    (array-seq responses))]
+                (let [[bucket operation] (nth cases index)]
+                  (is (object-url-boundary-anomaly? response)
+                      (str operation " rejects bucket " bucket))))
+              (is (empty? @requests) "rejected buckets did not send a request"))))))
+
+(deftest purge-cache-boundary-rejections-test
+  (async done
+         (let [requests (atom [])
+               t (fake-transport
+                  (fn [request]
+                    (swap! requests conj request)
+                    (json-response "{}")))
+               c (test-client {:transport t})
+               path-cases (mapv (fn [path] [(storage/from c "avatars") path])
+                                ["../other/file"
+                                 ".."
+                                 "folder/../../other/file"])
+               bucket-cases (mapv (fn [bucket] [(storage/from c bucket) "file"])
+                                  [".."
+                                   "../../../rest/v1/rpc"
+                                   "../cdn-other/uploads"])
+               cases (into path-cases bucket-cases)
+               results (mapv (fn [[s path]] (storage/purge-cache s path))
+                             cases)]
+           (assert-async
+            done (all-promises results)
+            (fn [responses]
+              (doseq [[index response] (map-indexed vector
+                                                    (array-seq responses))]
+                (let [[s path] (nth cases index)]
+                  (is (object-url-boundary-anomaly? response)
+                      (str "purge cache rejects " path " for bucket "
+                           (:bucket-id s)))))
+              (is (empty? @requests) "rejected purges did not send a request"))))))
+
+(deftest object-url-nested-and-encoded-path-test
+  (async done
+         (let [requests (atom [])
+               t (fake-transport
+                  (fn [request]
+                    (swap! requests conj request)
+                    (json-response "{}")))
+               c (test-client {:transport t})
+               cases (for [[bucket path expected] nested-object-inputs]
+                       [bucket path expected
+                        (storage/upload (storage/from c bucket) path "body")])
+               results (mapv #(nth % 3) cases)]
+           (assert-async
+            done (all-promises results)
+            (fn [responses]
+              (is (= (count nested-object-inputs) (.-length responses)))
+              (doseq [[index response] (map-indexed vector
+                                                    (array-seq responses))]
+                (let [[bucket path expected] (nth cases index)]
+                  (is (= 200 (:status response))
+                      (str "accepts bucket " bucket " and path " path))
+                  (is (= (str "https://abc.supabase.co/storage/v1" expected)
+                         (:url (nth @requests index)))
+                      (str "normalizes bucket " bucket " and path " path)))))))))
+
+(deftest purge-cache-encoded-separators-are-object-names-test
+  (async done
+         (let [requests (atom [])
+               t (fake-transport
+                  (fn [request]
+                    (swap! requests conj request)
+                    (json-response "{}")))
+               s (storage/from (test-client {:transport t}) "my%2Fbucket")]
+           (assert-async
+            done (storage/purge-cache s "folder/a%5Cb.jpg")
+            (fn [response]
+              (is (= 200 (:status response)))
+              (is (= (str "https://abc.supabase.co/storage/v1"
+                          "/cdn/my%252Fbucket/folder/a%255Cb.jpg")
+                     (:url (first @requests)))))))))
+
+(deftest public-and-multiple-signed-url-boundary-audit-test
+  (async done
+         (let [requests (atom [])
+               t (fake-transport
+                  (fn [request]
+                    (swap! requests conj request)
+                    (json-response
+                     "[{\"path\":\"../other/file\",\"signedURL\":\"/object/sign/my%20bucket/../other/file?token=one\"}]")))
+               s (storage/from (test-client {:transport t}) "my%20bucket")
+               public (storage/get-public-url s "../other/file")
+               multi (storage/create-signed-urls
+                      s ["../other/file" "folder/a%2Fb.png"]
+                      {:expires-in 60})]
+           ;; storage-js validates per-object request URLs only. Public URL
+           ;; generation and createSignedUrls' request body stay unvalidated.
+           (is (not (instance? js/Promise public)))
+           (is (= "https://abc.supabase.co/storage/v1/object/public/my%20bucket/../other/file"
+                  public))
+           (is (instance? js/Promise multi))
+           (assert-async
+            done multi
+            (fn [response]
+              (is (= 200 (:status response)))
+              (let [request (first @requests)]
+                (is (= :post (:method request)))
+                (is (= "https://abc.supabase.co/storage/v1/object/sign/my%20bucket"
+                       (:url request)))
+                (is (= ["../other/file" "folder/a%2Fb.png"]
+                       (:paths (request-body request))))))))))
 
 (deftest storage-path-encoding-test
   (async done

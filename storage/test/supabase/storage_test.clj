@@ -29,6 +29,15 @@
 (defn- valid-storage []
   (storage/from test-client "avatars"))
 
+(defn- object-url-boundary-anomaly?
+  [result]
+  (and (error/anomaly? result)
+       (= :cognitect.anomalies/incorrect
+          (:cognitect.anomalies/category result))
+       (= "Object path escapes the intended bucket endpoint"
+          (:cognitect.anomalies/message result))
+       (= :storage (:supabase/service result))))
+
 ;; ---------------------------------------------------------------------------
 ;; Bucket ops — invalid client / input
 ;; ---------------------------------------------------------------------------
@@ -197,6 +206,226 @@
 
 (deftest purge-cache-invalid-opts-test
   (is (error/anomaly? (storage/purge-cache (valid-storage) "a.png" {:bogus 1}))))
+
+;; ---------------------------------------------------------------------------
+;; Object URL boundary validation
+;; ---------------------------------------------------------------------------
+
+(def ^:private out-of-bucket-paths
+  ["../other/file"
+   "../uploads-other/file"
+   "../../../../rest/v1/rpc/example"
+   "%2e%2e/%2e%2e/%2e%2e/%2e%2e/rest/v1/rpc/example"
+   "%2E%2e/other/file"
+   ".%2e/other/file"
+   "%2e./other/file"
+   "..\\other\\file"
+   ".\t./other/file"
+   ".\n./other/file"
+   ".\r./other/file"
+   "folder/../../other/file"
+   ".."
+   "../uploads"])
+
+(defn- object-url-invocations
+  [s]
+  [["upload" (fn [path] (storage/upload s path "body"))]
+   ["update" (fn [path] (storage/update s path "body"))]
+   ["signed upload"
+    (fn [path] (storage/upload-to-signed-url s path "token" "body"))]
+   ["sign upload" (fn [path] (storage/create-signed-upload-url s path))]
+   ["sign download"
+    (fn [path] (storage/create-signed-url s path {:expires-in 60}))]
+   ["download" (fn [path] (storage/download s path))]
+   ["stream download"
+    (fn [path] (storage/download s path {:response-as :stream}))]
+   ["transformed download"
+    (fn [path] (storage/download s path {:transform {:width 100}}))]
+   ["info" (fn [path] (storage/info s path))]
+   ["exists" (fn [path] (storage/exists? s path))]])
+
+(deftest object-url-absolute-and-prefix-test
+  (let [validate #'supabase.storage/validate-storage-url
+        expected (str storage-url "/object/avatars/")]
+    (doseq [url ["https://other.invalid/storage/v1/object/avatars/file"
+                 (str storage-url "/object/avatars-other/file")
+                 (str storage-url "/object/avatars")
+                 (str storage-url "/object/../rest/v1/example")
+                 (str storage-url "/object/avatars/%2e%2e/file")]]
+      (is (object-url-boundary-anomaly? (validate url expected)) url))
+    (is (= (str storage-url "/object/avatars/folder/a%20b.png")
+           (validate (str storage-url "/object/avatars/folder/a b.png")
+                     expected)))))
+
+(deftest object-url-boundary-rejections-test
+  (let [s (valid-storage)]
+    (doseq [[operation invoke] (object-url-invocations s)
+            path out-of-bucket-paths]
+      (let [[result req] (run-with-capture #(invoke path))]
+        (is (object-url-boundary-anomaly? result)
+            (str operation " rejects " path))
+        (is (nil? req) (str operation " did not send " path))))))
+
+(deftest object-url-boundary-bucket-rejections-test
+  (doseq [bucket [".."
+                  "%2e%2e"
+                  ".%2e"
+                  "%2e."
+                  "../../../rest/v1/rpc"
+                  "../object-other/uploads"]
+          [operation invoke] (object-url-invocations
+                              (storage/from test-client bucket))]
+    (let [[result req] (run-with-capture #(invoke "file"))]
+      (is (object-url-boundary-anomaly? result)
+          (str operation " rejects bucket " bucket))
+      (is (nil? req) (str operation " did not send bucket " bucket)))))
+
+(deftest purge-cache-boundary-rejections-test
+  (let [s (valid-storage)]
+    (doseq [path ["../other/file"
+                  ".."
+                  "folder/../../other/file"]]
+      (let [[result req] (run-with-capture #(storage/purge-cache s path))]
+        (is (object-url-boundary-anomaly? result)
+            (str "purge cache rejects " path))
+        (is (nil? req) (str "purge cache did not send " path)))))
+  (doseq [bucket [".."
+                  "../../../rest/v1/rpc"
+                  "../cdn-other/uploads"]]
+    (let [s (storage/from test-client bucket)
+          [result req] (run-with-capture #(storage/purge-cache s "file"))]
+      (is (object-url-boundary-anomaly? result)
+          (str "purge cache rejects bucket " bucket))
+      (is (nil? req) (str "purge cache did not send bucket " bucket)))))
+
+(deftest object-url-boundary-nested-bucket-test
+  (doseq [[bucket path expected]
+          [["uploads/images" "photo.jpg"
+            "/object/uploads/images/photo.jpg"]
+           ["uploads/./images" "../photo.jpg"
+            "/object/uploads/photo.jpg"]
+           ["uploads/images/.." "photo.jpg"
+            "/object/uploads/photo.jpg"]
+           ["uploads/images" "../photo.jpg"
+            "/object/uploads/photo.jpg"]
+           ["uploads/images/deep" "../../photo.jpg"
+            "/object/uploads/photo.jpg"]
+           ["uploads//images" "../photo.jpg"
+            "/object/uploads//photo.jpg"]
+           ["uploads/../avatars" "photo.jpg"
+            "/object/avatars/photo.jpg"]
+           ["uploads/%2e%2e/avatars" "photo.jpg"
+            "/object/avatars/photo.jpg"]
+           ["uploads\\images" "photo.jpg"
+            "/object/uploads/images/photo.jpg"]
+           ["" "uploads/photo.jpg"
+            "/object//uploads/photo.jpg"]
+           ["." "uploads/photo.jpg"
+            "/object/uploads/photo.jpg"]
+           ["%2e" "uploads/photo.jpg"
+            "/object/uploads/photo.jpg"]
+           ["uploads/.." "uploads/photo.jpg"
+            "/object/uploads/photo.jpg"]
+           ["uploads/?query=1" "photo.jpg"
+            "/object/uploads/?query=1/photo.jpg"]
+           ["uploads/#fragment" "photo.jpg"
+            "/object/uploads/#fragment/photo.jpg"]
+           [".." "object/uploads/photo.jpg"
+            "/object/uploads/photo.jpg"]
+           ["my%2Fbucket" "folder/a%2Fb.jpg"
+            "/object/my%2Fbucket/folder/a%2Fb.jpg"]
+           ["my%2fbucket" "folder/a%2fb.jpg"
+            "/object/my%2fbucket/folder/a%2fb.jpg"]
+           ["my%5Cbucket" "folder/a%5Cb.jpg"
+            "/object/my%5Cbucket/folder/a%5Cb.jpg"]
+           ["my%5cbucket" "folder/a%5cb.jpg"
+            "/object/my%5cbucket/folder/a%5cb.jpg"]
+           ["uploads%2Fimages" "photo.jpg"
+            "/object/uploads%2Fimages/photo.jpg"]
+           ["uploads%5Cimages" "photo.jpg"
+            "/object/uploads%5Cimages/photo.jpg"]
+           ["my%20bucket" "folder/a b.jpg"
+            "/object/my%20bucket/folder/a%20b.jpg"]
+           ["my%2520bucket" "folder/photo.jpg"
+            "/object/my%2520bucket/folder/photo.jpg"]
+           ["my bucket" "space name/日本語.jpg"
+            "/object/my%20bucket/space%20name/%E6%97%A5%E6%9C%AC%E8%AA%9E.jpg"]
+           ["日本語" "folder/photo.jpg"
+            "/object/%E6%97%A5%E6%9C%AC%E8%AA%9E/folder/photo.jpg"]
+           [".hidden" "folder/photo.jpg"
+            "/object/.hidden/folder/photo.jpg"]
+           ["a..b" "folder/photo.jpg"
+            "/object/a..b/folder/photo.jpg"]
+           ["uploads" "folder/../photo.jpg"
+            "/object/uploads/photo.jpg"]
+           ["uploads" "folder/%2e%2e/photo.jpg"
+            "/object/uploads/photo.jpg"]
+           ["uploads" "/folder//photo.jpg"
+            "/object/uploads/folder/photo.jpg"]
+           ["uploads" "folder/a%20b.jpg"
+            "/object/uploads/folder/a%20b.jpg"]
+           ["uploads" "folder/a%252Fb.jpg"
+            "/object/uploads/folder/a%252Fb.jpg"]
+           ["uploads" "folder%2F..%2Fphoto.jpg"
+            "/object/uploads/folder%2F..%2Fphoto.jpg"]
+           ["uploads" "folder%2f..%2fphoto.jpg"
+            "/object/uploads/folder%2f..%2fphoto.jpg"]
+           ["uploads" "folder%5C..%5Cphoto.jpg"
+            "/object/uploads/folder%5C..%5Cphoto.jpg"]
+           ["uploads" "folder%5c..%5cphoto.jpg"
+            "/object/uploads/folder%5c..%5cphoto.jpg"]
+           ["uploads" "name%2e%2e/file"
+            "/object/uploads/name%2e%2e/file"]
+           ["uploads" "name%2E%2e/file"
+            "/object/uploads/name%2E%2e/file"]
+           ["uploads" "folder/file "
+            "/object/uploads/folder/file"]
+           ["uploads" "folder/name?download=1"
+            "/object/uploads/folder/name?download=1"]
+           ["uploads" "folder/name#fragment"
+            "/object/uploads/folder/name#fragment"]]]
+    (let [s (storage/from test-client bucket)
+          [result req] (run-with-capture #(storage/upload s path "body"))]
+      (is (not (error/anomaly? result))
+          (str "accepts bucket " bucket " and path " path))
+      (is (= (str storage-url expected) (:url req))
+          (str "normalizes bucket " bucket " and path " path)))))
+
+(deftest purge-cache-boundary-preserves-encoding-test
+  (let [s (storage/from test-client "my%20bucket")
+        [_ req] (run-with-capture
+                 #(storage/purge-cache s "folder/file ?#"
+                                       {:transformations true}))]
+    (is (= (str storage-url
+                "/cdn/my%2520bucket/folder/file%20%3F%23?transformations=true")
+           (:url req)))))
+
+(deftest purge-cache-encoded-separators-are-object-names-test
+  (let [s (storage/from test-client "my%2Fbucket")
+        [_ req] (run-with-capture
+                 #(storage/purge-cache s "folder/a%5Cb.jpg"))]
+    (is (= (str storage-url "/cdn/my%252Fbucket/folder/a%255Cb.jpg")
+           (:url req)))))
+
+(deftest public-and-multiple-signed-url-boundary-audit-test
+  (let [s (storage/from test-client "my%20bucket")
+        public (storage/get-public-url s "../other/file")
+        [_ req] (run-with-capture
+                 #(storage/create-signed-urls
+                   s ["../other/file" "folder/a%2Fb.png"]
+                   {:expires-in 60})
+                 {:status 200
+                  :body [{:path "../other/file"
+                          :signedURL "/object/sign/my%20bucket/../other/file?token=one"}]
+                  :headers {}})]
+    ;; storage-js validates per-object request URLs only. Public URL
+    ;; generation and createSignedUrls' request body stay unvalidated.
+    (is (= (str storage-url "/object/public/my%20bucket/../other/file")
+           public))
+    (is (= :post (:method req)))
+    (is (= (str storage-url "/object/sign/my%20bucket") (:url req)))
+    (is (= ["../other/file" "folder/a%2Fb.png"]
+           (get (parse-body req) "paths")))))
 
 ;; ---------------------------------------------------------------------------
 ;; from / clean-path / get-public-url — pure
