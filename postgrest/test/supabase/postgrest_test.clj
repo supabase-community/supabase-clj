@@ -38,6 +38,16 @@
    :headers {"content-type" "application/json"}
    :body body})
 
+(defn- capture-with-body
+  "Runs `f` while recording the values passed to `http/with-body`."
+  [f]
+  (let [bodies (atom [])]
+    (with-redefs [http/with-body
+                  (fn [req body]
+                    (swap! bodies conj body)
+                    (assoc req :body body))]
+      [(f) @bodies])))
+
 ;; ---------------------------------------------------------------------------
 ;; from / invalid client
 ;; ---------------------------------------------------------------------------
@@ -358,6 +368,25 @@
     (is (= :post (:method req)))
     (is (re-find #"resolution=merge-duplicates" (get-in req [:headers "prefer"])))))
 
+(deftest bulk-insert-passes-vector-to-with-body
+  (let [rows [{:email "a@b.com"}
+              {:email "c@d.com"}]
+        [req bodies] (capture-with-body
+                      #(-> (pg/from test-client "users")
+                           (pg/insert rows)))]
+    (is (= :post (:method req)))
+    (is (= [rows] bodies))))
+
+(deftest bulk-upsert-passes-vector-to-with-body
+  (let [rows [{:email "a@b.com"}
+              {:email "c@d.com"}]
+        [req bodies] (capture-with-body
+                      #(-> (pg/from test-client "users")
+                           (pg/upsert rows {:on-conflict "email"})))]
+    (is (= :post (:method req)))
+    (is (= "email" (get-in req [:query "on_conflict"])))
+    (is (= [rows] bodies))))
+
 (deftest update-uses-patch
   (let [[_ req] (run-with-capture
                  #(-> (pg/from test-client "users")
@@ -410,6 +439,38 @@
                  #(-> (pg/rpc test-client "f" {} {:count :exact})
                       (pg/execute)))]
     (is (= "count=exact" (get-in req [:headers "prefer"])))))
+
+(deftest rpc-preserves-client-prefer
+  (let [c (client/make-client base-url "anon-key"
+                              :global {:headers
+                                       {"prefer" "timezone=Asia/Tashkent"}})
+        req (pg/rpc c "get_status" {} {:count :exact})]
+    (is (= "timezone=Asia/Tashkent, count=exact"
+           (get-in req [:headers "prefer"])))))
+
+(deftest rpc-replaces-existing-count-prefer
+  (let [c (client/make-client base-url "anon-key"
+                              :global {:headers
+                                       {"prefer" "anything, count=planned"}})
+        req (pg/rpc c "get_status" {} {:count :exact})]
+    (is (= "anything, count=exact"
+           (get-in req [:headers "prefer"])))))
+
+(deftest prefer-replacement-is-case-insensitive
+  (testing "rpc replaces a mixed-case count preference"
+    (let [c (client/make-client base-url "anon-key"
+                                :global {:headers
+                                         {"prefer" "Count=planned, TimeZone=UTC"}})
+          req (pg/rpc c "get_status" {} {:count :exact})]
+      (is (= "TimeZone=UTC, count=exact"
+             (get-in req [:headers "prefer"])))))
+  (testing "max-affected replaces mixed-case handling and max-affected"
+    (let [c (client/make-client base-url "anon-key"
+                                :global {:headers
+                                         {"prefer" "Max-Affected=10, Handling=lenient, TimeZone=UTC"}})
+          req (pg/max-affected (pg/from c "messages") 2)]
+      (is (= "TimeZone=UTC, handling=strict, max-affected=2"
+             (get-in req [:headers "prefer"]))))))
 
 (deftest thread-first-request-controls-work-on-rpc
   (let [events (atom [])
@@ -558,6 +619,46 @@
                       (pg/execute)))]
     (is (= "id,name" (get-in req [:query "select"])))
     (is (re-find #"return=representation" (get-in req [:headers "prefer"])))))
+
+(deftest max-affected-replaces-earlier-limit
+  (let [req (-> (pg/from test-client "messages")
+                (pg/delete)
+                (pg/max-affected 10)
+                (pg/max-affected 1))]
+    (is (= "return=representation, count=exact, handling=strict, max-affected=1"
+           (get-in req [:headers "prefer"])))))
+
+(deftest max-affected-replaces-client-handling
+  (let [c (client/make-client base-url "anon-key"
+                              :global {:headers
+                                       {"prefer" "handling=lenient, timezone=UTC"}})
+        req (pg/max-affected (pg/from c "messages") 1)]
+    (is (= "timezone=UTC, handling=strict, max-affected=1"
+           (get-in req [:headers "prefer"])))))
+
+(deftest max-affected-composes-with-count-returning-and-rollback
+  (let [req (-> (pg/from test-client "messages")
+                (pg/delete {:count :exact})
+                (pg/returning [:id])
+                (pg/rollback)
+                (pg/max-affected 2))
+        prefer (get-in req [:headers "prefer"])]
+    (is (= "id" (get-in req [:query "select"])))
+    (is (re-find #"count=exact" prefer))
+    (is (re-find #"tx=rollback" prefer))
+    (is (= 1 (count (re-seq #"max-affected=" prefer))))
+    (is (re-find #"max-affected=2" prefer))))
+
+(deftest max-affected-composes-with-schema
+  (let [[_ req] (run-with-capture
+                 #(-> (pg/from test-client "messages")
+                      (pg/schema "private")
+                      (pg/update {:body "edited"})
+                      (pg/max-affected 1)
+                      (pg/execute)))]
+    (is (= "private" (get-in req [:headers "content-profile"])))
+    (is (= "return=representation, count=exact, handling=strict, max-affected=1"
+           (get-in req [:headers "prefer"])))))
 
 ;; ---------------------------------------------------------------------------
 ;; schema + media type

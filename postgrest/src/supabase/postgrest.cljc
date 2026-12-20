@@ -308,6 +308,7 @@
 (def explain      transform/explain)
 (def rollback     transform/rollback)
 (def returning    transform/returning)
+(def max-affected transform/max-affected)
 
 ;; Request options
 (def with-retries http/with-retries)

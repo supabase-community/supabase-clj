@@ -4,6 +4,7 @@
   (:require [clojure.string :as str]
             [supabase.core.http :as http]
             [supabase.postgrest.client-info :as client-info]
+            [supabase.postgrest.prefer :as prefer]
             [supabase.postgrest.specs :as specs]))
 
 ;; ---------------------------------------------------------------------------
@@ -178,8 +179,8 @@
          (cond-> base
            (= :post method)       (http/with-body args)
            (#{:get :head} method) (http/with-query (rpc-args->query args))
-           count-alg              (http/with-headers
-                                    {"prefer" (str "count=" (name count-alg))}))))))
+           count-alg              (prefer/apply-preferences
+                                   [(str "count=" (name count-alg))]))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Aggregations (used inside `select` vectors)

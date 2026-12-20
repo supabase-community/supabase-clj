@@ -2,6 +2,7 @@
   (:require [cljs.test :refer [deftest is testing async]]
             [supabase.core.client :as client]
             [supabase.core.error :as error]
+            [supabase.core.http :as http]
             [supabase.core.transport :as transport]
             [supabase.postgrest :as pg]
             [supabase.postgrest.encode :as enc]))
@@ -21,6 +22,16 @@
   ([opts]
    (apply client/make-client "https://abc.supabase.co" "key"
           (mapcat identity opts))))
+
+(defn- capture-with-body
+  "Runs `f` while recording the values passed to `http/with-body`."
+  [f]
+  (let [bodies (atom [])]
+    (with-redefs [http/with-body
+                  (fn [req body]
+                    (swap! bodies conj body)
+                    (assoc req :body body))]
+      [(f) @bodies])))
 
 (deftest builder-test
   (let [req (-> (pg/from (test-client) "users")
@@ -133,6 +144,103 @@
                         (is (= 2500 (:timeout @seen)))
                         (is (= [:request-start :request-end]
                                (mapv :event @events)))
+                        (done)))
+               (.catch (fn [e] (is false (str e)) (done)))))))
+
+(deftest rpc-preserves-client-prefer-test
+  (let [c (test-client {:global {:headers
+                                 {"prefer" "timezone=Asia/Tashkent"}}})
+        req (pg/rpc c "get_status" {} {:count :exact})]
+    (is (= "timezone=Asia/Tashkent, count=exact"
+           (get-in req [:headers "prefer"])))))
+
+(deftest rpc-replaces-existing-count-prefer-test
+  (let [c (test-client {:global {:headers
+                                 {"prefer" "anything, count=planned"}}})
+        req (pg/rpc c "get_status" {} {:count :exact})]
+    (is (= "anything, count=exact"
+           (get-in req [:headers "prefer"])))))
+
+(deftest prefer-replacement-is-case-insensitive-test
+  (testing "rpc replaces a mixed-case count preference"
+    (let [c (test-client {:global {:headers
+                                   {"prefer" "Count=planned, TimeZone=UTC"}}})
+          req (pg/rpc c "get_status" {} {:count :exact})]
+      (is (= "TimeZone=UTC, count=exact"
+             (get-in req [:headers "prefer"])))))
+  (testing "max-affected replaces mixed-case handling and max-affected"
+    (let [c (test-client {:global {:headers
+                                   {"prefer" "Max-Affected=10, Handling=lenient, TimeZone=UTC"}}})
+          req (pg/max-affected (pg/from c "messages") 2)]
+      (is (= "TimeZone=UTC, handling=strict, max-affected=2"
+             (get-in req [:headers "prefer"]))))))
+
+(deftest bulk-insert-passes-vector-to-with-body-test
+  (let [rows [{:email "a@b.com"}
+              {:email "c@d.com"}]
+        [req bodies] (capture-with-body
+                      #(-> (pg/from (test-client) "users")
+                           (pg/insert rows)))]
+    (is (= :post (:method req)))
+    (is (= [rows] bodies))))
+
+(deftest bulk-upsert-passes-vector-to-with-body-test
+  (let [rows [{:email "a@b.com"}
+              {:email "c@d.com"}]
+        [req bodies] (capture-with-body
+                      #(-> (pg/from (test-client) "users")
+                           (pg/upsert rows {:on-conflict "email"})))]
+    (is (= :post (:method req)))
+    (is (= "email" (get-in req [:query "on_conflict"])))
+    (is (= [rows] bodies))))
+
+(deftest max-affected-replaces-earlier-limit-test
+  (let [req (-> (pg/from (test-client) "messages")
+                (pg/delete)
+                (pg/max-affected 10)
+                (pg/max-affected 1))]
+    (is (= "return=representation, count=exact, handling=strict, max-affected=1"
+           (get-in req [:headers "prefer"])))))
+
+(deftest max-affected-replaces-client-handling-test
+  (let [c (test-client {:global {:headers
+                                 {"prefer" "handling=lenient, timezone=UTC"}}})
+        req (pg/max-affected (pg/from c "messages") 1)]
+    (is (= "timezone=UTC, handling=strict, max-affected=1"
+           (get-in req [:headers "prefer"])))))
+
+(deftest max-affected-composes-with-count-returning-and-rollback-test
+  (let [req (-> (pg/from (test-client) "messages")
+                (pg/delete {:count :exact})
+                (pg/returning [:id])
+                (pg/rollback)
+                (pg/max-affected 2))
+        prefer (get-in req [:headers "prefer"])]
+    (is (= "id" (get-in req [:query "select"])))
+    (is (re-find #"count=exact" prefer))
+    (is (re-find #"tx=rollback" prefer))
+    (is (= 1 (count (re-seq #"max-affected=" prefer))))
+    (is (re-find #"max-affected=2" prefer))))
+
+(deftest max-affected-composes-with-schema-test
+  (async done
+         (let [seen (atom nil)
+               t (fake-transport
+                  (fn [request]
+                    (reset! seen request)
+                    {:status 200
+                     :headers {"content-type" "application/json"}
+                     :body "[]"}))]
+           (-> (-> (pg/from (test-client {:transport t}) "messages")
+                   (pg/schema "private")
+                   (pg/update {:body "edited"})
+                   (pg/max-affected 1)
+                   (pg/execute))
+               (.then (fn [_]
+                        (is (= "private"
+                               (get-in @seen [:headers "content-profile"])))
+                        (is (= "return=representation, count=exact, handling=strict, max-affected=1"
+                               (get-in @seen [:headers "prefer"])))
                         (done)))
                (.catch (fn [e] (is false (str e)) (done)))))))
 

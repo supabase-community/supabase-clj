@@ -5,6 +5,7 @@
   (:require [clojure.string :as str]
             [supabase.core.error :as error]
             [supabase.core.http :as http]
+            [supabase.postgrest.prefer :as prefer]
             [supabase.postgrest.specs :as specs]))
 
 ;; ---------------------------------------------------------------------------
@@ -183,3 +184,14 @@
      (-> req
          (http/with-query {"select" cols-str})
          (http/with-headers {"prefer" new-prefer})))))
+
+(defn max-affected
+  "Sets the maximum number of rows the request may affect
+  (`max-affected=<rows>` with `handling=strict`). Requires PostgREST 13+
+  and is intended for UPDATE/DELETE (and RPC functions returning a SETOF).
+
+  Replaces any earlier `max-affected` or `handling` preference, including
+  one supplied by the client headers, while keeping the other preferences
+  on the request."
+  [req rows]
+  (prefer/apply-preferences req ["handling=strict" (str "max-affected=" rows)]))
