@@ -20,11 +20,22 @@
     io.github.supabase-community/postgrest {:local/root "postgrest"},
     io.github.supabase-community/functions {:local/root "functions"}},
    :extra-paths
-    ["core/test"
-     "auth/test"
-     "storage/test"
-     "realtime/test"
-     "postgrest/test"
-     "functions/test"
-     "test"],
-   :main-opts ["-m" "kaocha.runner"]}}}
+   ["core/test"
+    "auth/test"
+    "storage/test"
+    "realtime/test"
+    "postgrest/test"
+    "functions/test"
+    "test"],
+   :main-opts ["-m" "kaocha.runner"]}
+
+  :integration
+  {:extra-deps
+   {lambdaisland/kaocha {:mvn/version "1.91.1392"},
+    org.testcontainers/testcontainers {:mvn/version "1.21.3"},
+    org.testcontainers/postgresql {:mvn/version "1.21.3"},
+    org.postgresql/postgresql {:mvn/version "42.7.7"},
+    io.github.supabase-community/core {:local/root "core"},
+    io.github.supabase-community/postgrest {:local/root "postgrest"}}
+   :extra-paths ["integration-test"]
+   :main-opts ["-m" "kaocha.runner" "-c" "integration-tests.edn"]}}}
