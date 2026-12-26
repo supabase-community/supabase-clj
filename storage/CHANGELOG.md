@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.1](https://github.com/supabase-community/supabase-clj/compare/storage-v0.8.0...storage-v0.8.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **storage:** enforce object URL boundaries ([bf9f49e](https://github.com/supabase-community/supabase-clj/commit/bf9f49e3eb2d920b3347f5310331430fb30e34db))
+
 ## [0.8.0](https://github.com/supabase-community/supabase-clj/compare/storage-v0.7.1...storage-v0.8.0) (2026-12-04)
 
 
