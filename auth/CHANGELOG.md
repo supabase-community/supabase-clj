@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.3](https://github.com/supabase-community/supabase-clj/compare/auth-v0.8.2...auth-v0.8.3) (2026-12-26)
+
+
+### Bug Fixes
+
+* **auth:** return stable anomaly for malformed JWT JSON ([4705a8d](https://github.com/supabase-community/supabase-clj/commit/4705a8d3b9dd0420a1827ba2c0bf1d4457347056))
+
 ## [0.8.2](https://github.com/supabase-community/supabase-clj/compare/auth-v0.8.1...auth-v0.8.2) (2026-12-04)
 
 
