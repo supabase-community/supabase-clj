@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.9.1](https://github.com/supabase-community/supabase-clj/compare/core-v0.9.0...core-v0.9.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **core:** encode sequential request bodies as JSON ([6ef7c81](https://github.com/supabase-community/supabase-clj/commit/6ef7c81f9b59dc8c5bc827b2c8d1590d7a96c498))
+
+
+### Documentation
+
+* document correctness fixes and integration tests ([560f547](https://github.com/supabase-community/supabase-clj/commit/560f54767ebdd2d398b5789303d199e0a4111e77))
+
 ## [0.9.0](https://github.com/supabase-community/supabase-clj/compare/core-v0.8.1...core-v0.9.0) (2026-12-02)
 
 
