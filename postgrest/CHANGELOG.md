@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.8.0](https://github.com/supabase-community/supabase-clj/compare/postgrest-v1.7.0...postgrest-v1.8.0) (2026-12-26)
+
+
+### Features
+
+* **postgrest:** compose preferences and limit affected rows ([3cd4613](https://github.com/supabase-community/supabase-clj/commit/3cd4613535b6c97642ca563ed39212216df7e63c))
+
+
+### Documentation
+
+* document correctness fixes and integration tests ([560f547](https://github.com/supabase-community/supabase-clj/commit/560f54767ebdd2d398b5789303d199e0a4111e77))
+
 ## [1.7.0](https://github.com/supabase-community/supabase-clj/compare/postgrest-v1.6.1...postgrest-v1.7.0) (2026-12-04)
 
 
